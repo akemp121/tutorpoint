@@ -31,8 +31,21 @@ TutorPoint is a lightweight, agentic desktop application that helps people learn
 ## UI presentation
 
 - TutorPoint should appear as a small, minimalist overlay that stays out of the user's way and reduces friction between the user and their goal.
-- The visual direction should feel sleek and translucent, with a liquid-glass-inspired look.
-- Exact UI design details will be decided later.
+- A clean, minimal, liquid-glass-inspired look is a goal for the MVP; exact visual details can be refined later.
+
+## AI service and responsiveness
+
+- The MVP will use a cloud AI service; local inference is not required because many users' machines may not be powerful enough.
+- Model quality matters, with minimizing hallucinations a top priority.
+- Reasonable responsiveness matters, but dedicated latency optimization can follow the MVP if testing shows it is needed.
+- Initial development will likely use the OpenAI API with GPT-6 Luna, funded with prepaid credits. Evaluate Luna on TutorPoint tasks and move to a more capable model only if it does not meet the quality bar; avoid unnecessarily powerful or expensive models.
+- Selecting a screen region to emphasize is a core capability, not a nice-to-have.
+
+## API access model
+
+- Start with bring-your-own-key (BYOK), so the developer can test TutorPoint using the same kind of setup as a user.
+- The final product should offer both BYOK and an option to use API access provided by TutorPoint.
+- BYOK fits the project's open-source-oriented ethos; this does not by itself settle whether the project will be open source or its license.
 
 ## Interaction modes
 
@@ -49,12 +62,24 @@ TutorPoint is a lightweight, agentic desktop application that helps people learn
 - TutorPoint should be able to see the full screen.
 - The user can also click and drag to select a screen region to emphasize, similar to a snipping tool.
 - The user should always have an option to ask TutorPoint to verify the screen and update its instructions if needed.
-- TutorPoint should automatically check the screen when the user selects **Done** to confirm completion of the current step and assess whether the guidance is working as intended.
-- More generally, TutorPoint should check the screen when an expected change could affect the next instruction, such as a dialog opening.
+- Screen checks are event-driven, not continuous: TutorPoint checks when the user requests verification, and when the user selects **Done** at a meaningful step where an expected UI change makes verification useful.
+- Guidance steps should be sized around useful checkpoints: substantial enough to justify a screen check, but not so broad that the user gets lost.
+- Screen captures should be retained in the project so users can revisit previous application states.
+- Captures from meaningful step-completion checks are the normal visible checkpoints. A manually requested screen check should supersede the earlier visible checkpoint for the current guidance state, since it reflects a more recent screen state.
+- Deleting a project should remove its retained screen captures and project content.
+
+## Visual callouts
+
+- Users can toggle visual callouts on or off.
+- When enabled, TutorPoint may point out or highlight a control in the target application to help the user locate it; TutorPoint still does not interact with the app.
+- Callouts should be used judiciously and only when they help locate a control. Text instructions must remain clear without callouts.
+- Beyond optional callouts, no additional accessibility accommodations are MVP requirements at this stage.
 
 ## Adaptive guidance
 
 - TutorPoint should be flexible rather than rigidly following its initial route. It can revise the guidance whenever screen evidence or user input indicates a change is needed.
+- Users can interact with TutorPoint at any point, including in the middle of a step. Their interaction may be a question that TutorPoint answers, or a request to pivot that changes the remaining plan.
+- After answering a side question, TutorPoint should leave it to the user to decide when to return to the current guidance; it should not automatically resume or advance.
 - If a step does not work as expected, TutorPoint should use the user's feedback and available screen context to diagnose the situation and adapt the plan.
 - When it changes direction, TutorPoint should briefly explain what changed so the user can follow the reasoning and learn, without being condescending.
 
@@ -75,6 +100,10 @@ TutorPoint is a lightweight, agentic desktop application that helps people learn
 - If they do, they can add a request in the context of what they have already worked through.
 - If they do not, TutorPoint returns to a blank prompt within the same project. The previous task's instructions are no longer the active guidance, while the project itself remains available.
 
-## Open questions
+## MVP success criteria
 
-- How should TutorPoint appear alongside the target application—for example, as a separate window, a docked panel, or an overlay?
+- TutorPoint can walk a user through a task step by step.
+- Users can ask questions or request a pivot at any point, and TutorPoint can answer or adapt the remaining plan appropriately.
+- The UI is clean and minimal, with a liquid-glass-inspired visual direction.
+- Dedicated speed optimization is not a primary MVP goal; it can be prioritized after MVP if needed.
+
