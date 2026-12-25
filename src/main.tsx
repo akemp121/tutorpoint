@@ -1,10 +1,15 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./style.css";
+
+const window = getCurrentWindow();
+const edges = ["North", "NorthEast", "East", "SouthEast", "South", "SouthWest", "West", "NorthWest"] as const;
 
 function App() {
   return <main className="glass">
-    <header className="titlebar"><span>TutorPoint</span></header>
+    {edges.map(edge => <div key={edge} className={`resize resize-${edge}`} onMouseDown={event => { if (event.button === 0) void window.startResizeDragging(edge); }} />)}
+    <header className="titlebar" data-tauri-drag-region><span data-tauri-drag-region>TutorPoint</span><div className="window-controls"><button aria-label="Minimize" onClick={() => void window.minimize()}>−</button><button aria-label="Close" onClick={() => void window.close()}>×</button></div></header>
     <h1>What do you need help with?</h1>
     <section className="prompt" aria-label="Task prompt">
       <textarea aria-label="Describe your task" placeholder="Describe what you'd like to do..." disabled />

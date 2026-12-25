@@ -18,3 +18,16 @@ button:disabled { opacity: .65; }
 .steps button { padding: 4px; }
 .footer { display: flex; justify-content: space-between; gap: 6px; padding-top: 8px; }
 .footer button { font-size: 13px; padding: 2px 0; white-space: nowrap; }
+
+.titlebar { display: flex; align-items: center; justify-content: space-between; min-height: 24px; user-select: none; }
+.window-controls { display: flex; gap: 4px; }
+.window-controls button { cursor: pointer; font-size: 22px; line-height: 24px; width: 28px; padding: 0; border-radius: 5px; }
+.window-controls button:hover { background: rgba(255,255,255,.16); }
+.resize { position: absolute; z-index: 3; }
+.resize-North, .resize-South { left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
+.resize-North { top: 0; } .resize-South { bottom: 0; }
+.resize-East, .resize-West { top: 8px; bottom: 8px; width: 6px; cursor: ew-resize; }
+.resize-East { right: 0; } .resize-West { left: 0; }
+.resize-NorthEast, .resize-NorthWest, .resize-SouthEast, .resize-SouthWest { width: 10px; height: 10px; }
+.resize-NorthEast { top: 0; right: 0; cursor: nesw-resize; } .resize-SouthWest { bottom: 0; left: 0; cursor: nesw-resize; }
+.resize-NorthWest { top: 0; left: 0; cursor: nwse-resize; } .resize-SouthEast { bottom: 0; right: 0; cursor: nwse-resize; }
