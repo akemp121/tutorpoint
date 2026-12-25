@@ -24,7 +24,7 @@ TutorPoint is a lightweight, agentic desktop application that helps people learn
 
 ## Platform and application scope
 
-- Start with a Windows-first design. Supporting macOS is not part of the current scope and can be reconsidered later.
+- The MVP supports Windows 11 only. Supporting other operating systems or Windows versions is out of scope for now.
 - TutorPoint should be application-agnostic, aiming to help with different desktop applications rather than requiring an app-specific integration for each one.
 - Local documentation and RAG are not initial requirements; they can be considered later.
 
@@ -32,6 +32,7 @@ TutorPoint is a lightweight, agentic desktop application that helps people learn
 
 - TutorPoint should appear as a small, minimalist overlay that stays out of the user's way and reduces friction between the user and their goal.
 - A clean, minimal, liquid-glass-inspired look is a goal for the MVP; exact visual details can be refined later.
+- The floating window can be moved and resized, follows normal Windows stacking behavior (it may be above or behind other apps), and restores its last size and position when reopened. On first launch, it opens centered on the primary display.
 
 ## AI service and responsiveness
 
