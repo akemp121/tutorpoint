@@ -19,7 +19,7 @@ button:disabled { opacity: .65; }
 .footer { display: flex; justify-content: space-between; gap: 6px; padding-top: 8px; }
 .footer button { font-size: 13px; padding: 2px 0; white-space: nowrap; }
 
-.titlebar { display: flex; align-items: center; justify-content: space-between; min-height: 24px; user-select: none; }
+.titlebar { display: flex; align-items: center; justify-content: space-between; min-height: 24px; margin: -16px -16px 0; padding: 16px 16px 0; user-select: none; }
 .window-controls { display: flex; gap: 4px; }
 .window-controls button { cursor: pointer; font-size: 22px; line-height: 24px; width: 28px; padding: 0; border-radius: 5px; }
 .window-controls button:hover { background: rgba(255,255,255,.16); }

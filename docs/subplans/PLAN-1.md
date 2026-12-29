@@ -5,7 +5,7 @@
 3. [x] Build the initial shell with placeholder areas for project selection, task prompt, guidance, and step controls; leave their behavior for later subplans.
 4. [x] Implement drag-to-move, user resizing, normal Windows z-order, minimize/exit controls, and restoration of the last window size and position; center on first launch and omit maximize/fullscreen.
 5. [ ] Verify the glass treatment, drag, and resizing on Windows 11 while a target application is visible.
-6. [ ] Make the full usable header area draggable, while keeping minimize/close controls and resize hit targets interactive; verify drag behavior across the header.
+6. [ ] Make the full usable header area draggable, while keeping minimize/close controls and resize hit targets interactive; verify drag behavior across the header. Implemented; Windows interactive verification remains outstanding.
 7. [ ] Identify the source of the visible thin grey outline (native window/compositor/shadow vs. CSS/webview styling) and remove or minimize the correct layer; verify screenshots at normal scale against light and dark backgrounds.
 8. [ ] Refactor the glass treatment into a small A/B-testable set of options, with an easy switch between them. Include the current native Acrylic approach, a CSS layered/tinted glass treatment, and other feasible Windows system-material options (such as Mica where supported); add a restrained translucent fallback if needed. Compare the options over multiple apps/backgrounds and document platform/fallback limits. Do not promise live sampling/refraction of arbitrary app pixels, and do not treat CSS `backdrop-filter` as a substitute for a native desktop backdrop.
 
