@@ -31,3 +31,10 @@ button:disabled { opacity: .65; }
 .resize-NorthEast, .resize-NorthWest, .resize-SouthEast, .resize-SouthWest { width: 10px; height: 10px; }
 .resize-NorthEast { top: 0; right: 0; cursor: nesw-resize; } .resize-SouthWest { bottom: 0; left: 0; cursor: nesw-resize; }
 .resize-NorthWest { top: 0; left: 0; cursor: nwse-resize; } .resize-SouthEast { bottom: 0; right: 0; cursor: nwse-resize; }
+
+.glass-layered { background: linear-gradient(140deg, rgba(165, 216, 235, .16), transparent 45%), linear-gradient(155deg, rgba(34, 79, 103, .84), rgba(20, 58, 81, .88)); }
+.glass-mica { background: linear-gradient(145deg, rgba(42, 83, 106, .30), rgba(27, 99, 135, .25)); }
+.glass-fallback { background: rgba(25, 62, 82, .95); }
+.glass-switcher { display: flex; align-items: center; gap: 6px; padding-top: 5px; font-size: 12px; }
+.glass-switcher select { min-width: 0; color: #f5f9fc; background: #264d61; border: 1px solid rgba(218, 242, 255, .38); border-radius: 4px; font: inherit; }
+.glass-error { font-size: 11px; color: #fff; }
