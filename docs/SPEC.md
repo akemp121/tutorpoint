@@ -93,7 +93,12 @@ TutorPoint is a lightweight, agentic desktop application that helps people learn
 ## Projects and task lifecycle
 
 - TutorPoint organizes ongoing work into **projects**, rather than treating each conversation as a disposable chat. A project is equivalent to a chat or agent session: its context is preserved, and can be automatically compacted when it grows too large.
-- Users can switch between projects, and a project may involve multiple applications.
+- Users can switch between projects, and a project may involve multiple applications. A blank prompt is not yet a project; a project is created when the user sends its first prompt. New Project opens the blank prompt.
+- The Projects list is searchable by title and shows each project's title and the date of its last user prompt, with the latest prompt first. Each item offers rename and delete actions. Duplicate project titles are allowed; renames are trimmed, and an empty name leaves the existing title unchanged.
+- Generate a project title once from its first prompt when AI is available; users may rename it afterward. Until title generation is available, use the lowest available numbered project name, reusing numbers after deletion or rename.
+- Autosave prompt drafts across project switches and restarts, including one draft for the blank prompt. Sending that draft consumes it; the next New Project screen starts empty. Reopen the last active project on launch, or show the blank prompt when there is none.
+- Project deletion is permanent and requires a short confirmation naming the project. After deleting the active project, show the blank prompt instead of automatically opening another project, restoring any separately preserved blank-screen draft.
+- Notify the user if project data cannot be read or saved.
 - When the user is working in the same application, they should generally stay in the same project even when moving to a different item or task (for example, editing another image in Photoshop).
 - If TutorPoint detects that the user has moved to something completely different, it should ask whether they want to start a new project with fresh context. If not, it should continue helping in the current project.
 - Initially, the regular agent decides whether a context shift warrants suggesting a new project. A specialized decision model (for example, a JEV-style approach) may be considered later, but is not an initial requirement.
