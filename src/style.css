@@ -1,19 +1,20 @@
-:root { font-family: "Segoe UI", system-ui, sans-serif; color: #f5f9fc; background: transparent; font-synthesis: none; }
+:root { font-family: "Segoe UI", system-ui, sans-serif; color: #f5f5f5; background: transparent; font-synthesis: none; color-scheme: dark; --surface: rgba(30,30,30,.35); --mica-surface: rgba(30,30,30,.75); --layered-surface: rgba(30,30,30,.94); --solid-surface: #202020; --secondary: #eeeeee; --prompt: rgba(30,30,30,.85); --control: #383838; --text-shadow: 0 1px 3px #000, 0 0 4px #000; }
 * { box-sizing: border-box; }
 html, body, #root { width: 100%; height: 100%; margin: 0; }
-.glass { height: 100%; overflow: hidden; border: 1px solid rgba(218, 242, 255, .38); border-radius: 8px; padding: 16px; background: linear-gradient(145deg, rgba(42, 83, 106, .56), rgba(27, 99, 135, .48)); box-shadow: inset 0 1px rgba(255,255,255,.15); }
-header { color: rgba(255,255,255,.76); font-size: 14px; }
+.glass { height: 100%; overflow: hidden; border-radius: 8px; padding: 16px; background: linear-gradient(145deg, rgba(255,255,255,.04), transparent 45%), var(--surface); box-shadow: inset 0 1px rgba(255,255,255,.09); }
+header, h1, .glass-switcher label, .glass-error, .guidance, .footer { text-shadow: var(--text-shadow); }
+header { color: var(--secondary); font-size: 14px; }
 h1 { font-size: 28px; line-height: 1.16; letter-spacing: -.02em; margin: 16px 0 12px; }
 
 .glass { display: flex; flex-direction: column; }
 .titlebar { flex: none; }
-.prompt { position: relative; flex: 1 1 150px; min-height: 90px; border-radius: 14px; background: rgba(227, 246, 255, .2); }
+.prompt { position: relative; flex: 1 1 150px; min-height: 90px; border-radius: 14px; background: var(--prompt); }
 textarea { width: 100%; height: 100%; padding: 14px 14px 48px; border: 0; resize: none; outline: none; background: transparent; color: inherit; font: inherit; }
-textarea::placeholder { color: rgba(255,255,255,.65); }
+textarea::placeholder { color: var(--secondary); }
 button { font: inherit; color: inherit; border: 0; background: none; }
 button:disabled { opacity: .65; }
-.send { position: absolute; bottom: 12px; right: 12px; width: 38px; height: 38px; border-radius: 50%; background: #f4f8fa; color: #263e4a; font-size: 22px; }
-.guidance { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 0 4px; color: rgba(255,255,255,.7); font-size: 12px; }
+.send { position: absolute; bottom: 12px; right: 12px; width: 38px; height: 38px; border-radius: 50%; background: var(--secondary); color: var(--solid-surface); font-size: 22px; }
+.guidance { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 0 4px; color: var(--secondary); font-size: 12px; }
 .steps { display: flex; gap: 4px; white-space: nowrap; }
 .steps button { padding: 4px; }
 .footer { display: flex; justify-content: space-between; gap: 6px; padding-top: 8px; }
@@ -32,9 +33,28 @@ button:disabled { opacity: .65; }
 .resize-NorthEast { top: 0; right: 0; cursor: nesw-resize; } .resize-SouthWest { bottom: 0; left: 0; cursor: nesw-resize; }
 .resize-NorthWest { top: 0; left: 0; cursor: nwse-resize; } .resize-SouthEast { bottom: 0; right: 0; cursor: nwse-resize; }
 
-.glass-layered { background: linear-gradient(140deg, rgba(165, 216, 235, .16), transparent 45%), linear-gradient(155deg, rgba(34, 79, 103, .84), rgba(20, 58, 81, .88)); }
-.glass-mica { background: linear-gradient(145deg, rgba(42, 83, 106, .30), rgba(27, 99, 135, .25)); }
-.glass-fallback { background: rgba(25, 62, 82, .95); }
+.glass-layered { background: linear-gradient(145deg, rgba(255,255,255,.04), transparent 45%), var(--layered-surface); }
+.glass-mica { background: linear-gradient(145deg, rgba(255,255,255,.04), transparent 45%), var(--mica-surface); }
+.glass-fallback { background: var(--solid-surface); }
 .glass-switcher { display: flex; align-items: center; gap: 6px; padding-top: 5px; font-size: 12px; }
-.glass-switcher select { min-width: 0; color: #f5f9fc; background: #264d61; border: 1px solid rgba(218, 242, 255, .38); border-radius: 4px; font: inherit; }
-.glass-error { font-size: 11px; color: #fff; }
+.glass-switcher select { min-width: 0; color: inherit; background: var(--control); border: 1px solid var(--secondary); border-radius: 4px; font: inherit; }
+.glass-error { font-size: 11px; color: inherit; }
+
+@media (prefers-color-scheme: light) {
+  :root { color-scheme: light; color: #1c1c1c; --surface: rgba(245,245,245,.35); --mica-surface: rgba(245,245,245,.70); --layered-surface: rgba(245,245,245,.96); --solid-surface: #f5f5f5; --secondary: #303030; --prompt: rgba(245,245,245,.85); --control: #ededed; --text-shadow: 0 1px 3px #fff, 0 0 4px #fff; }
+  .send { color: var(--solid-surface); }
+  .window-controls button:hover { background: rgba(0,0,0,.10); }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass, .glass-layered, .glass-mica, .glass-fallback { background: var(--solid-surface); box-shadow: none; }
+}
+
+@media (forced-colors: active) {
+  .glass, .glass-layered, .glass-mica, .glass-fallback { background: Canvas; color: CanvasText; box-shadow: none; }
+  header, h1, .glass-switcher label, .glass-error, .guidance, .footer { text-shadow: none; }
+  header, .guidance, textarea::placeholder, .glass-error { color: CanvasText; }
+  .prompt { border: 1px solid CanvasText; background: Canvas; }
+  .glass-switcher select, .send { background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; }
+  button:disabled, textarea:disabled, textarea:disabled::placeholder { color: GrayText; opacity: 1; }
+}
