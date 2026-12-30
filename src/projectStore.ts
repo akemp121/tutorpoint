@@ -16,10 +16,10 @@ export interface ProjectState {
   blankDraft: string;
 }
 
-/** WebView localStorage is persisted in Tauri's per-user WebView data directory. */
+/** Storage operations may be asynchronous, as with the native application-data backend. */
 export interface ProjectStorage {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
+  getItem(key: string): string | null | Promise<string | null>;
+  setItem(key: string, value: string): void | Promise<void>;
 }
 
 const STORAGE_KEY = "tutorpoint.projects.v1";
@@ -50,21 +50,21 @@ function parseState(raw: string): ProjectState {
 }
 
 /** A single store instance serializes autosaves; rejected reads never overwrite stored data. */
-export function createProjectStore(storage: ProjectStorage = localStorage) {
+export function createProjectStore(storage: ProjectStorage) {
   let queue: Promise<unknown> = Promise.resolve();
-  const run = <T>(operation: () => T): Promise<T> => {
+  const run = <T>(operation: () => T | Promise<T>): Promise<T> => {
     const result = queue.then(operation);
     queue = result.catch(() => undefined);
     return result;
   };
-  const read = (): ProjectState => {
-    const raw = storage.getItem(STORAGE_KEY);
+  const read = async (): Promise<ProjectState> => {
+    const raw = await storage.getItem(STORAGE_KEY);
     return raw === null ? emptyState() : parseState(raw);
   };
-  const update = (change: (state: ProjectState) => void): Promise<ProjectState> => run(() => {
-    const state = read();
+  const update = (change: (state: ProjectState) => void): Promise<ProjectState> => run(async () => {
+    const state = await read();
     change(state);
-    storage.setItem(STORAGE_KEY, JSON.stringify(state));
+    await storage.setItem(STORAGE_KEY, JSON.stringify(state));
     return copy(state);
   });
   const find = (state: ProjectState, id: string): Project => {
@@ -73,7 +73,15 @@ export function createProjectStore(storage: ProjectStorage = localStorage) {
     return project;
   };
   return {
-    load: (): Promise<ProjectState> => run(() => copy(read())),
+    load: (): Promise<ProjectState> => run(async () => copy(await read())),
+    save: (state: ProjectState): Promise<void> => {
+      const snapshot = JSON.stringify(state);
+      return run(async () => {
+        await read(); // Never replace data that cannot be read or validated.
+        parseState(snapshot);
+        await storage.setItem(STORAGE_KEY, snapshot);
+      });
+    },
     openBlank: (): Promise<ProjectState> => update((state) => { state.activeProjectId = null; }),
     selectProject: (id: string): Promise<ProjectState> => update((state) => {
       find(state, id);

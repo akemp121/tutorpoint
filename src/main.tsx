@@ -4,19 +4,18 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./style.css";
 import { startHeaderDrag } from "./header-drag";
 
-export type Project = { id: string; name: string; prompt: string; promptedAt: string; draft: string };
-export type ProjectState = { projects: Project[]; activeProjectId: string | null; blankDraft: string };
+import { invoke } from "@tauri-apps/api/core";
+import { createProjectStore, type Project, type ProjectState } from "./projectStore";
+
 export interface ProjectPersistence {
   load(): Promise<ProjectState>;
   save(state: ProjectState): Promise<void>;
 }
 
-const emptyState = (): ProjectState => ({ projects: [], activeProjectId: null, blankDraft: "" });
-// Replaced by the durable project store when the UI and storage are integrated.
-const temporaryPersistence: ProjectPersistence = {
-  async load() { return emptyState(); },
-  async save() {},
-};
+const persistence = createProjectStore({
+  getItem: () => invoke<string | null>("read_projects"),
+  setItem: (_key, value) => invoke<void>("write_projects", { value }),
+});
 const appWindow = getCurrentWindow();
 const edges = ["North", "NorthEast", "East", "SouthEast", "South", "SouthWest", "West", "NorthWest"] as const;
 
@@ -58,11 +57,11 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       const used = new Set(previous.projects.map(project => project.name));
       let number = 1;
       while (used.has(`Project ${number}`)) number++;
-      const project: Project = { id: crypto.randomUUID(), name: `Project ${number}`, prompt: previous.blankDraft, promptedAt: new Date().toISOString(), draft: "" };
+      const project: Project = { id: crypto.randomUUID(), name: `Project ${number}`, prompts: [{ text: previous.blankDraft, submittedAt: new Date().toISOString() }], draft: "" };
       return { ...previous, projects: [...previous.projects, project], activeProjectId: project.id, blankDraft: "" };
     });
   }
-  const listed = [...(state?.projects ?? [])].filter(project => project.name.toLowerCase().includes(search.toLowerCase())).sort((a, b) => b.promptedAt.localeCompare(a.promptedAt));
+  const listed = [...(state?.projects ?? [])].filter(project => project.name.toLowerCase().includes(search.toLowerCase())).sort((a, b) => b.prompts[b.prompts.length - 1].submittedAt.localeCompare(a.prompts[a.prompts.length - 1].submittedAt));
   const deleteProject = state?.projects.find(project => project.id === deleting);
 
   return <main className="glass">
@@ -75,13 +74,13 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       <div className="project-items">
         {listed.length === 0 && <p>{state?.projects.length ? "No matching projects" : "No projects yet"}</p>}
         {listed.map(project => <div className="project-item" key={project.id}>
-          {renaming === project.id ? <form onSubmit={event => { event.preventDefault(); const trimmed = name.trim(); if (trimmed) update(previous => ({ ...previous, projects: previous.projects.map(item => item.id === project.id ? { ...item, name: trimmed } : item) })); setRenaming(null); }}><input aria-label={`Rename ${project.name}`} value={name} onChange={event => setName(event.target.value)} autoFocus /><button type="submit">Save</button><button type="button" onClick={() => setRenaming(null)}>Cancel</button></form> : <button className="project-open" onClick={() => { update(previous => ({ ...previous, activeProjectId: project.id })); setView("prompt"); setMenu(null); }}><strong>{project.name}</strong><span>{new Date(project.promptedAt).toLocaleDateString()}</span></button>}
+          {renaming === project.id ? <form onSubmit={event => { event.preventDefault(); const trimmed = name.trim(); if (trimmed) update(previous => ({ ...previous, projects: previous.projects.map(item => item.id === project.id ? { ...item, name: trimmed } : item) })); setRenaming(null); }}><input aria-label={`Rename ${project.name}`} value={name} onChange={event => setName(event.target.value)} autoFocus /><button type="submit">Save</button><button type="button" onClick={() => setRenaming(null)}>Cancel</button></form> : <button className="project-open" onClick={() => { update(previous => ({ ...previous, activeProjectId: project.id })); setView("prompt"); setMenu(null); }}><strong>{project.name}</strong><span>{new Date(project.prompts[project.prompts.length - 1].submittedAt).toLocaleDateString()}</span></button>}
           <div className="project-actions"><button aria-label={`Actions for ${project.name}`} aria-expanded={menu === project.id} onClick={() => setMenu(menu === project.id ? null : project.id)}>⋯</button>{menu === project.id && <div className="project-menu"><button onClick={() => { setName(project.name); setRenaming(project.id); setMenu(null); }}>Rename</button><button onClick={() => { setDeleting(project.id); setMenu(null); }}>Delete</button></div>}</div>
         </div>)}
       </div>
     </section> : <>
       <h1>{active ? active.name : "What do you need help with?"}</h1>
-      {active && <div className="conversation" aria-label="Conversation"><p>{active.prompt}</p></div>}
+      {active && <div className="conversation" aria-label="Conversation">{active.prompts.map((prompt, index) => <p key={index}>{prompt.text}</p>)}</div>}
       <section className="prompt" aria-label="Task prompt">
         <textarea aria-label="Describe your task" placeholder="Describe what you'd like to do..." value={draft} disabled={!state} onChange={event => setDraft(event.target.value)} />
         <button className="send" aria-label="Send task" disabled={!state || !!active || !draft.trim()} onClick={send}>→</button>
@@ -93,4 +92,4 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   </main>;
 }
 
-createRoot(document.getElementById("root")!).render(<React.StrictMode><ProjectApp persistence={temporaryPersistence} /></React.StrictMode>);
+createRoot(document.getElementById("root")!).render(<React.StrictMode><ProjectApp persistence={persistence} /></React.StrictMode>);

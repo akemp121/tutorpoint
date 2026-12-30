@@ -15,7 +15,7 @@ Keep the development command in its terminal and stop it with Ctrl+C when finish
 
 To build the standalone executable, run `npm run tauri -- build`. The executable is produced in `src-tauri/target/release/`; installer packaging is deferred. `npm run build` checks and builds the frontend alone.
 
-The prompt, guidance, project, and settings controls are placeholders. The title bar can be dragged, and the window can be resized from its edges and corners. Size and position are restored on relaunch.
+Projects and drafts are stored in `projects.json` in the per-user Tauri application-data directory (`%APPDATA%\com.tutorpoint.app` on Windows). Guidance and settings are placeholders. The title bar can be dragged, and the window can be resized from its edges and corners. Size and position are restored on relaunch.
 
 ## Windows verification
 

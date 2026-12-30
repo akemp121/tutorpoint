@@ -59,3 +59,37 @@ test("read and write failures reject without overwriting unreadable data", async
     assert.equal((await store.load()).blankDraft, "");
   } finally { await server.close(); }
 });
+
+test("asynchronous snapshot saves serialize, preserve the latest state, and recover after failure", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false } });
+  try {
+    const { createProjectStore } = await server.ssrLoadModule("/src/projectStore.ts");
+    let raw = null, inFlight = 0, fail = true;
+    const writes = [];
+    const storage = {
+      async getItem() { return raw; },
+      async setItem(_key, value) {
+        assert.equal(++inFlight, 1);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        inFlight--;
+        if (fail) { fail = false; throw new Error("disk full"); }
+        raw = value;
+        writes.push(JSON.parse(value).blankDraft);
+      },
+    };
+    const store = createProjectStore(storage);
+    const state = { projects: [], activeProjectId: null, blankDraft: "first" };
+    const first = store.save(state);
+    state.blankDraft = "second";
+    const second = store.save(state);
+    state.blankDraft = "third";
+    const third = store.save(state);
+    await assert.rejects(first, /disk full/);
+    await Promise.all([second, third]);
+    assert.deepEqual(writes, ["second", "third"]);
+    assert.equal((await createProjectStore(storage).load()).blankDraft, "third");
+    raw = "corrupt";
+    await assert.rejects(store.save(state));
+    assert.equal(raw, "corrupt");
+  } finally { await server.close(); }
+});
