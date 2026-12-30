@@ -50,3 +50,27 @@ button:disabled { opacity: .65; }
   .send { background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; }
   button:disabled, textarea:disabled, textarea:disabled::placeholder { color: GrayText; opacity: 1; }
 }
+
+.project-error { margin-top: 10px; padding: 8px; border: 1px solid currentColor; border-radius: 6px; font-size: 12px; }
+.project-list { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.project-heading { display: flex; align-items: center; justify-content: space-between; }
+.project-heading button, .project-menu button, .dialog button, .project-item form button { cursor: pointer; }
+.project-list input { min-width: 0; padding: 8px; border: 1px solid var(--secondary); border-radius: 6px; background: var(--prompt); color: inherit; font: inherit; }
+.project-items { flex: 1; overflow-y: auto; }
+.project-items > p { font-size: 13px; }
+.project-item { display: flex; align-items: center; border-bottom: 1px solid rgba(128,128,128,.4); }
+.project-open { display: flex; flex: 1; min-width: 0; flex-direction: column; align-items: flex-start; gap: 3px; padding: 10px 4px; cursor: pointer; text-align: left; }
+.project-open strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.project-open span { font-size: 12px; }
+.project-actions { position: relative; }
+.project-actions > button { padding: 8px; cursor: pointer; }
+.project-menu { position: absolute; right: 0; z-index: 2; display: flex; flex-direction: column; background: var(--solid-surface); border: 1px solid var(--secondary); border-radius: 6px; }
+.project-menu button { padding: 8px 12px; text-align: left; }
+.project-item form { display: flex; flex: 1; min-width: 0; gap: 4px; }
+.project-item form input { flex: 1; }
+.conversation { flex: 0 1 auto; overflow-y: auto; white-space: pre-wrap; }
+.conversation p { margin: 0 0 12px; padding: 10px; border-radius: 10px; background: var(--prompt); overflow-wrap: anywhere; }
+.dialog-backdrop { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; background: rgba(0,0,0,.5); }
+.dialog { max-width: calc(100% - 32px); padding: 16px; border: 1px solid var(--secondary); border-radius: 8px; background: var(--solid-surface); }
+.dialog h2 { font-size: 18px; margin: 0; overflow-wrap: anywhere; }
+.dialog div { display: flex; justify-content: flex-end; gap: 12px; }
