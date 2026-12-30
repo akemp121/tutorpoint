@@ -12,10 +12,10 @@ The original milestone is complete; the user verified the planned behavior on Wi
 
 ## Fixes and improvements
 
-- [ ] Send a prompt with Enter.
-- [ ] Show the pointer cursor over clickable items.
-- [ ] Close a project's three-dot overflow menu when clicking away.
-- [ ] Replace the Back button with a left-arrow button to the left of the Projects heading.
+- [x] Send a prompt with Enter; Shift+Enter inserts a newline.
+- [x] Show the pointer cursor over enabled clickable items.
+- [x] Close a project's three-dot overflow menu when clicking away.
+- [x] Replace the Back button with a left-arrow button to the left of the Projects heading.
 
 Future AI integration should generate a project title from the first prompt once, after it is sent; it should not regenerate the title later. The user can rename the project afterward. This milestone uses numbered names in place of AI-generated titles.
 

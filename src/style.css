@@ -11,6 +11,7 @@ h1 { font-size: 28px; line-height: 1.16; letter-spacing: -.02em; margin: 16px 0 
 textarea { width: 100%; height: 100%; padding: 14px 14px 48px; border: 0; resize: none; outline: none; background: transparent; color: inherit; font: inherit; }
 textarea::placeholder { color: var(--secondary); }
 button { font: inherit; color: inherit; border: 0; background: none; }
+button:not(:disabled) { cursor: pointer; }
 button:disabled { opacity: .65; }
 .send { position: absolute; bottom: 12px; right: 12px; width: 38px; height: 38px; border-radius: 50%; background: var(--secondary); color: var(--solid-surface); font-size: 22px; }
 .guidance { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 0 4px; color: var(--secondary); font-size: 12px; }
@@ -21,7 +22,7 @@ button:disabled { opacity: .65; }
 
 .titlebar { display: flex; align-items: center; justify-content: space-between; min-height: 24px; margin: -16px -16px 0; padding: 16px 16px 0; user-select: none; }
 .window-controls { display: flex; gap: 4px; }
-.window-controls button { cursor: pointer; font-size: 22px; line-height: 24px; width: 28px; padding: 0; border-radius: 5px; }
+.window-controls button { font-size: 22px; line-height: 24px; width: 28px; padding: 0; border-radius: 5px; }
 .window-controls button:hover { background: rgba(255,255,255,.16); }
 .resize { position: absolute; z-index: 3; }
 .resize-North, .resize-South { left: 8px; right: 8px; height: 6px; cursor: ns-resize; }
@@ -53,7 +54,8 @@ button:disabled { opacity: .65; }
 
 .project-error { margin-top: 10px; padding: 8px; border: 1px solid currentColor; border-radius: 6px; font-size: 12px; }
 .project-list { display: flex; flex: 1; min-height: 0; flex-direction: column; }
-.project-heading { display: flex; align-items: center; justify-content: space-between; }
+.project-heading { display: flex; align-items: center; gap: 12px; }
+.project-heading button { padding: 4px; font-size: 24px; line-height: 1; }
 .project-heading button, .project-menu button, .dialog button, .project-item form button { cursor: pointer; }
 .project-list input { min-width: 0; padding: 8px; border: 1px solid var(--secondary); border-radius: 6px; background: var(--prompt); color: inherit; font: inherit; }
 .project-items { flex: 1; overflow-y: auto; }

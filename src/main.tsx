@@ -52,6 +52,15 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   }, [flush]);
 
   useEffect(() => {
+    if (!menu) return;
+    function dismiss(event: PointerEvent) {
+      if (!(event.target instanceof Element) || !event.target.closest(".project-actions")) setMenu(null);
+    }
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, [menu]);
+
+  useEffect(() => {
     let mounted = true;
     persistence.load().then(data => { if (mounted) { stateRef.current = data; setState(data); } }, () => { if (mounted) setError("Project data could not be read. Your saved data has not been changed."); });
     return () => { mounted = false; };
@@ -89,7 +98,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     <header className="titlebar" onMouseDown={event => startHeaderDrag(event, () => void appWindow.startDragging())}><span>TutorPoint</span><div className="window-controls"><button aria-label="Minimize" onClick={() => void appWindow.minimize()}>−</button><button aria-label="Close" disabled={!closeReady} onClick={() => void appWindow.close()}>×</button></div></header>
     {error && <div className="project-error" role="alert">{error}</div>}
     {view === "projects" ? <section className="project-list" aria-label="Projects">
-      <div className="project-heading"><h1>Projects</h1><button onClick={() => { setView("prompt"); setMenu(null); }}>Back</button></div>
+      <div className="project-heading"><button aria-label="Back" onClick={() => { setView("prompt"); setMenu(null); }}>←</button><h1>Projects</h1></div>
       <input aria-label="Search projects" placeholder="Search projects" value={search} onChange={event => setSearch(event.target.value)} />
       <div className="project-items">
         {listed.length === 0 && <p>{state?.projects.length ? "No matching projects" : "No projects yet"}</p>}
@@ -102,7 +111,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       <h1>{active ? active.name : "What do you need help with?"}</h1>
       {active && <div className="conversation" aria-label="Conversation">{active.prompts.map((prompt, index) => <p key={index}>{prompt.text}</p>)}</div>}
       <section className="prompt" aria-label="Task prompt">
-        <textarea aria-label="Describe your task" placeholder="Describe what you'd like to do..." value={draft} disabled={!state} onChange={event => setDraft(event.target.value)} />
+        <textarea aria-label="Describe your task" placeholder="Describe what you'd like to do..." value={draft} disabled={!state} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }} />
         <button className="send" aria-label="Send task" disabled={!state || !!active || !draft.trim()} onClick={send}>→</button>
       </section>
       <section className="guidance" aria-label="Guidance"><span>Guidance will appear here</span><div className="steps" aria-label="Step controls"><button disabled aria-label="Previous step">←</button><button disabled aria-label="Next step">→</button><button disabled>Done</button></div></section>
