@@ -1,8 +1,7 @@
-:root { font-family: "Segoe UI", system-ui, sans-serif; color: #f5f5f5; background: transparent; font-synthesis: none; color-scheme: dark; --surface: rgba(30,30,30,.35); --mica-surface: rgba(30,30,30,.75); --layered-surface: rgba(30,30,30,.94); --solid-surface: #202020; --secondary: #eeeeee; --prompt: rgba(30,30,30,.85); --control: #383838; --text-shadow: 0 1px 3px #000, 0 0 4px #000; }
+:root { font-family: "Segoe UI", system-ui, sans-serif; color: #f5f5f5; background: transparent; font-synthesis: none; color-scheme: dark; --surface: rgba(30,30,30,.35); --solid-surface: #202020; --secondary: #eeeeee; --prompt: rgba(30,30,30,.70); }
 * { box-sizing: border-box; }
 html, body, #root { width: 100%; height: 100%; margin: 0; }
 .glass { height: 100%; overflow: hidden; border-radius: 8px; padding: 16px; background: linear-gradient(145deg, rgba(255,255,255,.04), transparent 45%), var(--surface); box-shadow: inset 0 1px rgba(255,255,255,.09); }
-header, h1, .glass-switcher label, .glass-error, .guidance, .footer { text-shadow: var(--text-shadow); }
 header { color: var(--secondary); font-size: 14px; }
 h1 { font-size: 28px; line-height: 1.16; letter-spacing: -.02em; margin: 16px 0 12px; }
 
@@ -33,28 +32,21 @@ button:disabled { opacity: .65; }
 .resize-NorthEast { top: 0; right: 0; cursor: nesw-resize; } .resize-SouthWest { bottom: 0; left: 0; cursor: nesw-resize; }
 .resize-NorthWest { top: 0; left: 0; cursor: nwse-resize; } .resize-SouthEast { bottom: 0; right: 0; cursor: nwse-resize; }
 
-.glass-layered { background: linear-gradient(145deg, rgba(255,255,255,.04), transparent 45%), var(--layered-surface); }
-.glass-mica { background: linear-gradient(145deg, rgba(255,255,255,.04), transparent 45%), var(--mica-surface); }
-.glass-fallback { background: var(--solid-surface); }
-.glass-switcher { display: flex; align-items: center; gap: 6px; padding-top: 5px; font-size: 12px; }
-.glass-switcher select { min-width: 0; color: inherit; background: var(--control); border: 1px solid var(--secondary); border-radius: 4px; font: inherit; }
-.glass-error { font-size: 11px; color: inherit; }
 
 @media (prefers-color-scheme: light) {
-  :root { color-scheme: light; color: #1c1c1c; --surface: rgba(245,245,245,.35); --mica-surface: rgba(245,245,245,.70); --layered-surface: rgba(245,245,245,.96); --solid-surface: #f5f5f5; --secondary: #303030; --prompt: rgba(245,245,245,.85); --control: #ededed; --text-shadow: 0 1px 3px #fff, 0 0 4px #fff; }
+  :root { color-scheme: light; color: #1c1c1c; --surface: rgba(245,245,245,.35); --solid-surface: #f5f5f5; --secondary: #303030; --prompt: rgba(245,245,245,.70); }
   .send { color: var(--solid-surface); }
   .window-controls button:hover { background: rgba(0,0,0,.10); }
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .glass, .glass-layered, .glass-mica, .glass-fallback { background: var(--solid-surface); box-shadow: none; }
+  .glass, .prompt { background: var(--solid-surface); box-shadow: none; }
 }
 
 @media (forced-colors: active) {
-  .glass, .glass-layered, .glass-mica, .glass-fallback { background: Canvas; color: CanvasText; box-shadow: none; }
-  header, h1, .glass-switcher label, .glass-error, .guidance, .footer { text-shadow: none; }
-  header, .guidance, textarea::placeholder, .glass-error { color: CanvasText; }
+  .glass { background: Canvas; color: CanvasText; box-shadow: none; }
+  header, .guidance, textarea::placeholder { color: CanvasText; }
   .prompt { border: 1px solid CanvasText; background: Canvas; }
-  .glass-switcher select, .send { background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; }
+  .send { background: ButtonFace; color: ButtonText; border: 1px solid ButtonText; }
   button:disabled, textarea:disabled, textarea:disabled::placeholder { color: GrayText; opacity: 1; }
 }
