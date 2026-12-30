@@ -6,7 +6,7 @@ test("native Acrylic is the only configured window material", async () => {
   const app = await readFile(new URL("../src/main.tsx", import.meta.url), "utf8");
   assert.deepEqual(config.app.windows[0].windowEffects.effects, ["acrylic"]);
   assert.equal(config.app.windows[0].transparent, true);
-  assert.match(app, /<main className="glass">/);
+  assert.match(app, /<main className="glass"(?:\s[^>]*)?>/);
   assert.doesNotMatch(app, /glass-switcher|setEffects|clearEffects/);
 });
 

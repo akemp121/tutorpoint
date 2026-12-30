@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./style.css";
 import { startHeaderDrag } from "./header-drag";
+import { createCloseFlush } from "./closeFlush";
 
 import { invoke } from "@tauri-apps/api/core";
 import { createProjectStore, type Project, type ProjectState } from "./projectStore";
@@ -29,7 +30,26 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const [name, setName] = useState("");
   const [deleting, setDeleting] = useState<string | null>(null);
   const stateRef = useRef<ProjectState | null>(null);
-  const saves = useRef<Promise<void>>(Promise.resolve());
+  const [closeReady, setCloseReady] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const flush = useRef(createCloseFlush<ProjectState>(state => persistence.save(state),
+    () => setError("Project data could not be saved. Your changes remain open; check storage and try closing again."),
+    () => setError(""))).current;
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    appWindow.onCloseRequested(event => {
+      event.preventDefault();
+      if (flush.isClosing()) return;
+      setClosing(true);
+      void flush.close(() => appWindow.destroy()).finally(() => setClosing(false));
+    }).then(remove => {
+      if (disposed) remove();
+      else { unlisten = remove; setCloseReady(true); }
+    }, () => setError("Close protection could not be enabled."));
+    return () => { disposed = true; unlisten?.(); };
+  }, [flush]);
 
   useEffect(() => {
     let mounted = true;
@@ -38,11 +58,11 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   }, [persistence]);
 
   function update(change: (previous: ProjectState) => ProjectState) {
-    if (!stateRef.current) return;
+    if (!stateRef.current || flush.isClosing()) return;
     const next = change(stateRef.current);
     stateRef.current = next;
     setState(next);
-    saves.current = saves.current.catch(() => {}).then(() => persistence.save(next)).then(() => setError(""), () => setError("Project data could not be saved."));
+    flush.update(next);
   }
   const active = state?.projects.find(project => project.id === state.activeProjectId);
   const draft = active ? active.draft : state?.blankDraft ?? "";
@@ -64,9 +84,9 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const listed = [...(state?.projects ?? [])].filter(project => project.name.toLowerCase().includes(search.toLowerCase())).sort((a, b) => b.prompts[b.prompts.length - 1].submittedAt.localeCompare(a.prompts[a.prompts.length - 1].submittedAt));
   const deleteProject = state?.projects.find(project => project.id === deleting);
 
-  return <main className="glass">
+  return <main className="glass" inert={closing}>
     {edges.map(edge => <div key={edge} className={`resize resize-${edge}`} onMouseDown={event => { if (event.button === 0) void appWindow.startResizeDragging(edge); }} />)}
-    <header className="titlebar" onMouseDown={event => startHeaderDrag(event, () => void appWindow.startDragging())}><span>TutorPoint</span><div className="window-controls"><button aria-label="Minimize" onClick={() => void appWindow.minimize()}>−</button><button aria-label="Close" onClick={() => void appWindow.close()}>×</button></div></header>
+    <header className="titlebar" onMouseDown={event => startHeaderDrag(event, () => void appWindow.startDragging())}><span>TutorPoint</span><div className="window-controls"><button aria-label="Minimize" onClick={() => void appWindow.minimize()}>−</button><button aria-label="Close" disabled={!closeReady} onClick={() => void appWindow.close()}>×</button></div></header>
     {error && <div className="project-error" role="alert">{error}</div>}
     {view === "projects" ? <section className="project-list" aria-label="Projects">
       <div className="project-heading"><h1>Projects</h1><button onClick={() => { setView("prompt"); setMenu(null); }}>Back</button></div>
