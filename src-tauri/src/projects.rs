@@ -212,6 +212,26 @@ mod tests {
     }
 
     #[test]
+    fn failed_project_deletion_keeps_document_and_can_retry() {
+        let root = test_root("delete-retry");
+        let _ = fs::remove_dir_all(&root);
+        let path = root.join("projects.json");
+        let capture = save_capture_at(&root, Some("one"), b"\x89PNG\r\n\x1a\nexample", 10, 10, None).unwrap();
+        let original = serde_json::json!({"projects":[{"id":"one","prompts":[{"attachments":[capture]}]}]});
+        write_projects_at(&path, &original.to_string()).unwrap();
+        let file = capture_path(&root, Some("one"), &capture.id).unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let deleted = serde_json::json!({"projects":[]});
+        assert!(write_projects_at(&path, &deleted.to_string()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original.to_string());
+        fs::remove_dir(file).unwrap();
+        write_projects_at(&path, &deleted.to_string()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), deleted.to_string());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_unsafe_scopes_and_cross_project_references() {
         let root = test_root("isolation");
         let _ = fs::remove_dir_all(&root);
