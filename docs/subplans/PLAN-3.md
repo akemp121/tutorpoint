@@ -1,0 +1,21 @@
+# PLAN-3: Screen capture, checkpoints, and visual callouts
+
+Working draft: interaction and implementation details are pending user decisions. This milestone establishes the screen-awareness capabilities without simulating AI guidance or continuous monitoring.
+
+1. [ ] Define event-driven capture boundaries and the data passed to later milestones. Add a small region-capture icon at the bottom left of the input box, reserving space there for future controls. Capture the full screen and record each user-selected region as emphasis, not as a replacement for the full image. Support multiple numbered, removable attachments in the draft; settle image and numbering semantics. Persist blank-screen attachments with the draft and associate them with the project created on first submission. Do not continuously capture the screen.
+2. [ ] Implement Windows 11 screen-region selection: click and drag to select an area, with a way to cancel, including selections across monitor boundaries. Exclude TutorPoint and its selection UI from captured images, as with a snipping tool. Allow users to configure which monitors are available for capture, defaulting to all connected monitors and automatically enabling newly connected monitors; combine enabled monitors into one image. If a monitor disconnects, use remaining connected monitors according to the user's configuration without requiring a notification. When automatic capture is enabled and no enabled monitor is available, prevent prompt submission and politely explain how to resolve it. Handle display scaling and invalid selections.
+3. [ ] Establish project-scoped capture storage and checkpoint metadata, with persistence across restarts and isolation between projects. Keep selected captures as removable draft attachments and add them to history on submission. Save every screen check and retain superseded screenshots as visible history; usage can inform later pruning. Define how to identify the current checkpoint when a manual screen check supersedes an earlier one; do not invent guidance states solely for this milestone.
+4. [ ] Show submitted screenshots in project history with an expandable view so users can inspect previous application states. Make clear that images do not restore or control the target application.
+5. [ ] Add an on/off setting for optional visual callouts, defaulting to on; defer rendering and AI-driven placement. Later callouts only highlight or point to a target and never operate the target application; text guidance must remain clear without them.
+6. [ ] Integrate capture cleanup with permanent project deletion. Handle capture, storage, and deletion failures explicitly without silently losing project data; agree on recovery behavior and privacy expectations.
+7. [ ] Test capture triggers, selection, cancellation, checkpoint persistence and replacement, project isolation and deletion, callout behavior, and failure cases. Run relevant frontend/native checks and verify interactions on Windows 11, including multiple displays and scaling as applicable.
+
+## Decisions to resolve
+
+- Proposed change to the SPEC's automatic capture triggers: allow the future agent to request captures when useful instead of automatically capturing at the start or on each meaningful Done. A privacy setting controls automatic capture; details and default need agreement. Explicit user-requested captures remain available. Signal automatic captures with a discreet soft white feathered flash at the screen edges; settle implementation timing and accessibility considerations.
+- Whether each numbered region attachment represents its own full-screen capture, and how numbering, removal, and draft persistence work.
+- How screenshots appear in history and how the current checkpoint is distinguished from older history.
+- When to add automatic-capture settings and feedback, and how screen checks should work when automatic capture is disabled.
+- Storage, privacy, failure handling, and cleanup expectations.
+
+Later milestones own AI requests (4), step-by-step guidance and Done navigation (5), and screen-grounded verification and guidance revision (6). Connect the capture and checkpoint primitives at those milestones without adding placeholder AI behavior here.
