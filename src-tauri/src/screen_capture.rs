@@ -199,10 +199,18 @@ mod native {
             String::new()
         };
         let r = info.monitorInfo.rcMonitor;
+        let display = fallback
+            .strip_prefix(r"\\.\DISPLAY")
+            .map_or_else(|| fallback.clone(), |number| format!("Display {number}"));
+        let label = if name.is_empty() {
+            display
+        } else {
+            format!("{display} — {name}")
+        };
         monitors.push(Monitor {
             info: CaptureMonitor {
                 id: if id.is_empty() { fallback.clone() } else { id },
-                name: if name.is_empty() { fallback } else { name },
+                name: label,
             },
             rect: DesktopRect {
                 left: r.left,
@@ -407,8 +415,7 @@ mod native {
             },
         )??;
         let result = (|| {
-            let monitors = monitors()?;
-            let displays: Vec<_> = monitors
+            let displays: Vec<_> = monitors()?
                 .iter()
                 .map(|m| DisplayGeometry {
                     id: m.info.id.clone(),
@@ -432,9 +439,25 @@ mod native {
             if unsafe { DwmFlush() } < 0 {
                 return Err("Could not synchronize windows before capture".into());
             }
+            let topology_unchanged = || -> Result<bool, String> {
+                let current = monitors()?;
+                Ok(displays.len() == current.len()
+                    && displays.iter().all(|display| {
+                        current.iter().any(|monitor| {
+                            display.id == monitor.info.id && display.rect == monitor.rect
+                        })
+                    }))
+            };
+            // Don't retain pixels obtained with stale display permissions or coordinates.
+            if !topology_unchanged()? {
+                return Ok(None);
+            }
             let image = capture(desktop, &enabled, region)?;
+            if !topology_unchanged()? {
+                return Ok(None);
+            }
             if automatic {
-                selector::flash(&enabled)?;
+                let _ = selector::flash(&enabled);
             }
             Ok(Some(image))
         })();
