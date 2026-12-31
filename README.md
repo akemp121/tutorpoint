@@ -15,11 +15,18 @@ Keep the development command in its terminal and stop it with Ctrl+C when finish
 
 To build the standalone executable, run `npm run tauri -- build`. The executable is produced in `src-tauri/target/release/`; installer packaging is deferred. `npm run build` checks and builds the frontend alone.
 
-Projects and drafts are stored in `projects.json` in the per-user Tauri application-data directory (`%APPDATA%\com.tutorpoint.app` on Windows). Guidance and settings are placeholders. The title bar can be dragged, and the window can be resized from its edges and corners. Size and position are restored on relaunch.
+Projects, drafts, and screenshot metadata are stored in `projects.json` in the per-user Tauri application-data directory (`%APPDATA%\com.tutorpoint.app` on Windows). Screenshot files are stored locally alongside project data. The region icon in the prompt box attaches a full screenshot of the enabled displays with the selected region marked. Settings let you choose displays and set preferences for future agent-initiated captures and visual callouts. AI guidance is not connected yet. The title bar can be dragged, and the window can be resized from its edges and corners. Size and position are restored on relaunch.
 
 ## Windows verification
 
 With another application visible behind TutorPoint, check that the backdrop is blurred and translucent, the title bar drags, all edges and corners resize, minimize and close work, and normal window stacking is respected. Close and reopen to check geometry restoration; on a fresh install, verify that the window starts centered. Also check behavior across display changes and Windows transparency settings. For header dragging, try the title, empty space, and the spaces around the window controls; confirm both controls still work and the top edge and corners resize instead of moving the window. The Windows release build and process launch have been checked; these interactive checks remain outstanding.
+
+### Screen capture verification
+
+- Select two regions with an application change in between. Confirm the two numbered draft thumbnails show different states and that neither the grey selection overlay nor TutorPoint appears in either image. Try Escape and a click without dragging; neither should add an attachment.
+- Restart with an unsent screenshot, then send the first prompt. Open its thumbnail to verify the full desktop and region boundary. Switch projects, remove a draft screenshot, and delete a project to verify screenshot isolation and cleanup.
+- Disable all displays with automatic capture enabled and try sending a prompt; TutorPoint should explain how to proceed. Disable automatic capture and try a text-only prompt again.
+- On Windows with multiple displays at different scaling levels, drag across enabled displays, then disable one display and repeat. Check for blank gaps, the correct expanded boundary, and preference persistence after disconnecting and reconnecting a disabled display.
 
 ## Window material
 
