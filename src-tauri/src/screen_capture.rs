@@ -1,0 +1,454 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureMonitor {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureRegion {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub struct CapturedScreen {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub region: Option<CaptureRegion>,
+}
+
+#[cfg(windows)]
+mod selector;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DesktopRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl DesktopRect {
+    fn normalized(self) -> Self {
+        Self {
+            left: self.left.min(self.right),
+            top: self.top.min(self.bottom),
+            right: self.left.max(self.right),
+            bottom: self.top.max(self.bottom),
+        }
+    }
+    fn intersects(self, other: Self) -> bool {
+        self.left < other.right
+            && self.right > other.left
+            && self.top < other.bottom
+            && self.bottom > other.top
+    }
+    fn region(self, bounds: Self) -> Result<CaptureRegion, String> {
+        let r = self.normalized();
+        let width = i64::from(r.right) - i64::from(r.left);
+        let height = i64::from(r.bottom) - i64::from(r.top);
+        if width < 4
+            || height < 4
+            || r.left < bounds.left
+            || r.top < bounds.top
+            || r.right > bounds.right
+            || r.bottom > bounds.bottom
+        {
+            return Err("Capture region must be at least 4 pixels and inside the desktop".into());
+        }
+        Ok(CaptureRegion {
+            x: (i64::from(r.left) - i64::from(bounds.left)) as u32,
+            y: (i64::from(r.top) - i64::from(bounds.top)) as u32,
+            width: width as u32,
+            height: height as u32,
+        })
+    }
+}
+
+#[cfg(windows)]
+mod native {
+    use super::*;
+    use std::{
+        mem::{size_of, zeroed},
+        ptr::{null, null_mut},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+    };
+    use tauri::Manager;
+    use windows_sys::Win32::{
+        Foundation::{LPARAM, RECT},
+        Graphics::Gdi::*,
+    };
+
+    static CAPTURING: AtomicBool = AtomicBool::new(false);
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            CAPTURING.store(false, Ordering::Release);
+        }
+    }
+    struct Monitor {
+        info: CaptureMonitor,
+        rect: DesktopRect,
+    }
+    fn wide(s: &[u16]) -> String {
+        String::from_utf16_lossy(&s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())])
+    }
+    unsafe extern "system" fn enumerate(h: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
+        let monitors = &mut *(data as *mut Vec<Monitor>);
+        let mut info: MONITORINFOEXW = zeroed();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(h, &mut info.monitorInfo) == 0 {
+            return 0;
+        }
+        let mut device: DISPLAY_DEVICEW = zeroed();
+        device.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+        let found = EnumDisplayDevicesW(info.szDevice.as_ptr(), 0, &mut device, 1) != 0;
+        let fallback = wide(&info.szDevice);
+        let id = if found {
+            wide(&device.DeviceID)
+        } else {
+            String::new()
+        };
+        let name = if found {
+            wide(&device.DeviceString)
+        } else {
+            String::new()
+        };
+        let r = info.monitorInfo.rcMonitor;
+        monitors.push(Monitor {
+            info: CaptureMonitor {
+                id: if id.is_empty() { fallback.clone() } else { id },
+                name: if name.is_empty() { fallback } else { name },
+            },
+            rect: DesktopRect {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            },
+        });
+        1
+    }
+    fn monitors() -> Result<Vec<Monitor>, String> {
+        let mut list = Vec::new();
+        if unsafe {
+            EnumDisplayMonitors(
+                null_mut(),
+                null(),
+                Some(enumerate),
+                &mut list as *mut _ as LPARAM,
+            )
+        } == 0
+            || list.is_empty()
+        {
+            return Err("Unable to enumerate displays".into());
+        }
+        Ok(list)
+    }
+    fn bounds(monitors: &[Monitor]) -> DesktopRect {
+        monitors
+            .iter()
+            .skip(1)
+            .fold(monitors[0].rect, |a, m| DesktopRect {
+                left: a.left.min(m.rect.left),
+                top: a.top.min(m.rect.top),
+                right: a.right.max(m.rect.right),
+                bottom: a.bottom.max(m.rect.bottom),
+            })
+    }
+    pub fn list() -> Result<Vec<CaptureMonitor>, String> {
+        Ok(monitors()?.into_iter().map(|m| m.info).collect())
+    }
+
+    fn capture(r: DesktopRect, region: Option<CaptureRegion>) -> Result<CapturedScreen, String> {
+        let width = (i64::from(r.right) - i64::from(r.left)) as u32;
+        let height = (i64::from(r.bottom) - i64::from(r.top)) as u32;
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("Capture is too large")?;
+        let mut pixels = vec![0u8; len];
+        unsafe {
+            let dc = GetDC(null_mut());
+            if dc.is_null() {
+                return Err("Unable to obtain screen DC".into());
+            }
+            let mem = CreateCompatibleDC(dc);
+            if mem.is_null() {
+                ReleaseDC(null_mut(), dc);
+                return Err("Unable to create capture DC".into());
+            }
+            let bitmap = CreateCompatibleBitmap(dc, width as i32, height as i32);
+            if bitmap.is_null() {
+                DeleteDC(mem);
+                ReleaseDC(null_mut(), dc);
+                return Err("Unable to create capture bitmap".into());
+            }
+            let old = SelectObject(mem, bitmap);
+            let copied = BitBlt(
+                mem,
+                0,
+                0,
+                width as i32,
+                height as i32,
+                dc,
+                r.left,
+                r.top,
+                SRCCOPY | CAPTUREBLT,
+            );
+            SelectObject(mem, old);
+            let mut bmi: BITMAPINFO = zeroed();
+            bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = width as i32;
+            bmi.bmiHeader.biHeight = -(height as i32);
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            let lines = if copied != 0 {
+                GetDIBits(
+                    mem,
+                    bitmap,
+                    0,
+                    height,
+                    pixels.as_mut_ptr().cast(),
+                    &mut bmi,
+                    DIB_RGB_COLORS,
+                )
+            } else {
+                0
+            };
+            DeleteObject(bitmap);
+            DeleteDC(mem);
+            ReleaseDC(null_mut(), dc);
+            if lines != height as i32 {
+                return Err("Unable to capture screen pixels".into());
+            }
+        }
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+            writer
+                .write_image_data(&pixels)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(CapturedScreen {
+            png,
+            width,
+            height,
+            region,
+        })
+    }
+    fn on_main<T: Send + 'static>(
+        app: &tauri::AppHandle,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        app.run_on_main_thread(move || {
+            let _ = tx.send(f());
+        })
+        .map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())
+    }
+    fn run(
+        app: tauri::AppHandle,
+        disabled: Vec<String>,
+        automatic: bool,
+    ) -> Result<Option<CapturedScreen>, String> {
+        CAPTURING
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| "A capture is already in progress")?;
+        let _guard = Guard;
+        let app2 = app.clone();
+        let hidden = on_main(
+            &app,
+            move || -> Result<Vec<tauri::WebviewWindow>, String> {
+                let mut hidden: Vec<tauri::WebviewWindow> = Vec::new();
+                for window in app2.webview_windows().into_values() {
+                    match window.is_visible().and_then(|visible| {
+                        if visible {
+                            window.hide().map(|_| true)
+                        } else {
+                            Ok(false)
+                        }
+                    }) {
+                        Ok(true) => hidden.push(window),
+                        Ok(false) => (),
+                        Err(e) => {
+                            for w in hidden {
+                                let _ = w.show();
+                            }
+                            return Err(e.to_string());
+                        }
+                    }
+                }
+                Ok(hidden)
+            },
+        )??;
+        let result = (|| {
+            let monitors = monitors()?;
+            let desktop = bounds(&monitors);
+            let selection = if automatic {
+                Some(desktop)
+            } else {
+                selector::select(desktop)?
+            };
+            let Some(selection) = selection else {
+                return Ok(None);
+            };
+            let r = selection.normalized();
+            let region = r.region(desktop)?;
+            if monitors
+                .iter()
+                .any(|m| disabled.contains(&m.info.id) && r.intersects(m.rect))
+            {
+                return Err("Capture intersects a disabled monitor".into());
+            }
+            let image = capture(r, if automatic { None } else { Some(region) })?;
+            if automatic {
+                selector::flash(&monitors.iter().map(|m| m.rect).collect::<Vec<_>>())?;
+            }
+            Ok(Some(image))
+        })();
+        let restored = on_main(&app, move || {
+            let mut error = None;
+            for w in hidden {
+                if let Err(e) = w.show() {
+                    error = Some(e.to_string());
+                }
+            }
+            error
+        });
+        match restored {
+            Ok(None) => result,
+            Ok(Some(e)) | Err(e) => Err(format!("Unable to restore application windows: {e}")),
+        }
+    }
+    pub async fn select(
+        app: tauri::AppHandle,
+        disabled: Vec<String>,
+        automatic: bool,
+    ) -> Result<Option<CapturedScreen>, String> {
+        tauri::async_runtime::spawn_blocking(move || run(app, disabled, automatic))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+}
+
+#[tauri::command]
+pub fn list_capture_monitors() -> Result<Vec<CaptureMonitor>, String> {
+    #[cfg(windows)]
+    {
+        native::list()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Screen capture is only supported on Windows".into())
+    }
+}
+
+pub async fn select_region(
+    app: tauri::AppHandle,
+    disabled_monitor_ids: Vec<String>,
+) -> Result<Option<CapturedScreen>, String> {
+    #[cfg(windows)]
+    {
+        native::select(app, disabled_monitor_ids, false).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, disabled_monitor_ids);
+        Err("Screen capture is only supported on Windows".into())
+    }
+}
+
+#[allow(dead_code)]
+pub async fn automatic_capture(
+    app: tauri::AppHandle,
+    disabled_monitor_ids: Vec<String>,
+) -> Result<Option<CapturedScreen>, String> {
+    #[cfg(windows)]
+    {
+        native::select(app, disabled_monitor_ids, true).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, disabled_monitor_ids);
+        Err("Screen capture is only supported on Windows".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn geometry_normalizes_and_offsets() {
+        let bounds = DesktopRect {
+            left: -100,
+            top: -50,
+            right: 200,
+            bottom: 150,
+        };
+        let r = DesktopRect {
+            left: 20,
+            top: 30,
+            right: -10,
+            bottom: -20,
+        }
+        .region(bounds)
+        .unwrap();
+        assert_eq!((r.x, r.y, r.width, r.height), (90, 30, 30, 50));
+    }
+    #[test]
+    fn geometry_rejects_small_and_outside_and_detects_overlap() {
+        let b = DesktopRect {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 100,
+        };
+        assert!(DesktopRect {
+            left: 0,
+            top: 0,
+            right: 3,
+            bottom: 4
+        }
+        .region(b)
+        .is_err());
+        assert!(DesktopRect {
+            left: -1,
+            top: 0,
+            right: 4,
+            bottom: 4
+        }
+        .region(b)
+        .is_err());
+        assert!(!b.intersects(DesktopRect {
+            left: 100,
+            top: 0,
+            right: 110,
+            bottom: 10
+        }));
+        assert!(b.intersects(DesktopRect {
+            left: 99,
+            top: 0,
+            right: 110,
+            bottom: 10
+        }));
+    }
+}
