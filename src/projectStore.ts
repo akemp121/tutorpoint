@@ -1,6 +1,9 @@
+import type { CaptureAttachment } from "./capture";
+
 export interface ProjectPrompt {
   text: string;
   submittedAt: string;
+  attachments?: CaptureAttachment[];
 }
 
 export interface Project {
@@ -8,12 +11,14 @@ export interface Project {
   name: string;
   prompts: ProjectPrompt[];
   draft: string;
+  draftAttachments?: CaptureAttachment[];
 }
 
 export interface ProjectState {
   projects: Project[];
   activeProjectId: string | null;
   blankDraft: string;
+  blankDraftAttachments?: CaptureAttachment[];
 }
 
 /** Storage operations may be asynchronous, as with the native application-data backend. */
@@ -96,11 +101,12 @@ export function createProjectStore(storage: ProjectStorage) {
       while (names.has(`Project ${number}`)) number++;
       const project: Project = {
         id: crypto.randomUUID(), name: `Project ${number}`,
-        prompts: [{ text: prompt, submittedAt: new Date().toISOString() }], draft: "",
+        prompts: [{ text: prompt, submittedAt: new Date().toISOString(), attachments: state.blankDraftAttachments ?? [] }], draft: "", draftAttachments: [],
       };
       state.projects.push(project);
       state.activeProjectId = project.id;
       state.blankDraft = "";
+      state.blankDraftAttachments = [];
     }),
     renameProject: (id: string, name: string): Promise<ProjectState> => update((state) => {
       const project = find(state, id);

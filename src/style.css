@@ -76,3 +76,26 @@ button:disabled { opacity: .65; }
 .dialog { max-width: calc(100% - 32px); padding: 16px; border: 1px solid var(--secondary); border-radius: 8px; background: var(--solid-surface); }
 .dialog h2 { font-size: 18px; margin: 0; overflow-wrap: anywhere; }
 .dialog div { display: flex; justify-content: flex-end; gap: 12px; }
+.settings { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 10px; overflow-y: auto; }
+.settings h2 { font-size: 16px; margin: 8px 0 0; }
+.settings > button { align-self: flex-start; text-decoration: underline; }
+.prompt { display: flex; flex-direction: column; }
+.prompt textarea { flex: 1; min-height: 50px; height: auto; padding-bottom: 8px; }
+.draft-captures { display: flex; gap: 8px; overflow-x: auto; padding: 4px 10px; }
+.draft-capture { position: relative; flex: none; }
+.draft-capture > button:first-child, .submitted-captures button { position: relative; display: block; width: 62px; height: 46px; padding: 0; overflow: hidden; border-radius: 4px; background: var(--solid-surface); }
+.draft-capture > button:first-child > span:last-child { position: absolute; bottom: 0; left: 0; background: #222; color: white; padding: 0 4px; }
+.remove-capture { position: absolute; right: -4px; top: -5px; z-index: 1; padding: 0 3px; border-radius: 50%; background: #222; color: white; }
+.select-capture { align-self: flex-start; margin: 0 0 8px 10px; font-size: 22px; }
+.capture-image { position: relative; display: inline-block; line-height: 0; max-width: 100%; }
+.capture-image img { display: block; width: 100%; height: auto; }
+.draft-capture .capture-image, .submitted-captures .capture-image { width: 100%; }
+.capture-boundary { position: absolute; border: 2px solid #ff4545; pointer-events: none; }
+.capture-image-loading { font-size: 10px; }
+.conversation-prompt { margin-bottom: 12px; padding: 10px; border-radius: 10px; background: var(--prompt); }
+.conversation .conversation-prompt p { padding: 0; background: none; }
+.submitted-captures { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.capture-viewer { display: flex; flex-direction: column; gap: 10px; max-height: calc(100% - 32px); overflow: auto; }
+.capture-viewer > button { align-self: flex-end; }
+.capture-viewer .capture-image img { max-height: 65vh; width: auto; max-width: 100%; object-fit: contain; }
+.capture-viewer p { font-size: 12px; }

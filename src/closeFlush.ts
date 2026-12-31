@@ -22,6 +22,18 @@ export function createCloseFlush<T>(save: (state: T) => Promise<void>, onError: 
   return {
     update(state: T) { if (!closing) enqueue(state); },
     isClosing: () => closing,
+    async settled() {
+      await queue;
+      if (dirty && latest !== undefined) { enqueue(latest); await queue; }
+      return !dirty;
+    },
+    async commit(state: T, replaceDirty = false) {
+      await queue;
+      if (dirty && latest !== undefined && !replaceDirty) { enqueue(latest); await queue; }
+      if ((dirty && !replaceDirty) || closing) return false;
+      try { await save(state); latest = state; dirty = false; clearError(); return true; }
+      catch { onError(); return false; }
+    },
     async close(destroy: () => Promise<void>) {
       if (closing) return;
       closing = true;
