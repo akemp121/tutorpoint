@@ -1,13 +1,46 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod projects;
+mod screen_capture;
+
+#[tauri::command]
+async fn select_capture_region(
+    app: tauri::AppHandle,
+    project_id: Option<String>,
+    disabled_monitor_ids: Vec<String>,
+) -> Result<Option<projects::CaptureMetadata>, String> {
+    let Some(image) = screen_capture::select_region(app.clone(), disabled_monitor_ids).await?
+    else {
+        return Ok(None);
+    };
+    projects::save_capture(
+        &app,
+        project_id.as_deref(),
+        &image.png,
+        image.width,
+        image.height,
+        image.region,
+    )
+    .map(Some)
+}
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![projects::read_projects, projects::write_projects])
-        .plugin(tauri_plugin_window_state::Builder::default()
-            .with_state_flags(tauri_plugin_window_state::StateFlags::SIZE | tauri_plugin_window_state::StateFlags::POSITION)
-            .build())
+        .invoke_handler(tauri::generate_handler![
+            projects::read_projects,
+            projects::write_projects,
+            projects::read_capture,
+            screen_capture::list_capture_monitors,
+            select_capture_region,
+        ])
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION,
+                )
+                .build(),
+        )
         .run(tauri::generate_context!())
         .expect("error running TutorPoint");
 }
