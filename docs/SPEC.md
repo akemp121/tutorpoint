@@ -61,11 +61,11 @@ TutorPoint is a lightweight, agentic desktop application that helps people learn
 ## Screen awareness
 
 - TutorPoint should be able to see the full screen.
-- The user can also click and drag to select a screen region to emphasize, similar to a snipping tool.
+- The user can also click and drag to select a screen region to emphasize, similar to a snipping tool. Each completed selection attaches a new full screenshot, with the selected region marked, to the prompt draft. Users can attach multiple numbered screenshots. Capture only enabled monitors, and exclude TutorPoint itself from the image.
 - The user should always have an option to ask TutorPoint to verify the screen and update its instructions if needed.
 - Screen checks are event-driven, not continuous. Users can request verification, and the agent can decide when screen context is useful, including at the start of a task or after **Done**. With automatic capture enabled (the default), the agent can capture without asking; when disabled, it may request the user's permission to capture. Signal automatic captures discreetly with a soft, feathered white flash at the screen edges.
 - Guidance steps should be sized around useful checkpoints: substantial enough to justify a screen check, but not so broad that the user gets lost.
-- Screen captures should be retained in the project so users can revisit previous application states.
+- Save screen checks in project history so users can revisit previous application states. Keep manually selected prompt attachments in the draft until submission, then show them with the submitted prompt.
 - A manually requested screen check supersedes the earlier current checkpoint for the guidance state, since it reflects a more recent screen state. Earlier screenshots remain visible in expandable project history.
 - Deleting a project should remove its retained screen captures and project content.
 
