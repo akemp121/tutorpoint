@@ -71,6 +71,80 @@ impl DesktopRect {
     }
 }
 
+#[derive(Clone, Debug)]
+struct DisplayGeometry {
+    id: String,
+    rect: DesktopRect,
+}
+
+fn enabled_geometry(
+    displays: &[DisplayGeometry],
+    disabled: &[String],
+) -> Result<(DesktopRect, Vec<DesktopRect>), String> {
+    let enabled: Vec<_> = displays
+        .iter()
+        .filter(|m| !disabled.contains(&m.id))
+        .map(|m| m.rect)
+        .collect();
+    let first = *enabled
+        .first()
+        .ok_or("No enabled monitors available for capture")?;
+    let bounds = enabled.iter().skip(1).fold(first, |a, r| DesktopRect {
+        left: a.left.min(r.left),
+        top: a.top.min(r.top),
+        right: a.right.max(r.right),
+        bottom: a.bottom.max(r.bottom),
+    });
+    Ok((bounds, enabled))
+}
+
+fn selection_region(
+    selection: DesktopRect,
+    bounds: DesktopRect,
+    enabled: &[DesktopRect],
+    displays: &[DisplayGeometry],
+    disabled: &[String],
+) -> Result<Option<CaptureRegion>, String> {
+    let r = selection.normalized();
+    if i64::from(r.right) - i64::from(r.left) < 4 || i64::from(r.bottom) - i64::from(r.top) < 4 {
+        return Ok(None);
+    }
+    let region = r.region(bounds)?;
+    if displays
+        .iter()
+        .any(|m| disabled.contains(&m.id) && r.intersects(m.rect))
+    {
+        return Err("Capture intersects a disabled monitor".into());
+    }
+    if !enabled.iter().any(|m| r.intersects(*m)) {
+        return Err("Capture must intersect an enabled monitor".into());
+    }
+    Ok(Some(region))
+}
+
+fn copy_monitor_pixels(
+    pixels: &mut [u8],
+    width: usize,
+    bounds: DesktopRect,
+    r: DesktopRect,
+    source: &[u8],
+) {
+    let w = (i64::from(r.right) - i64::from(r.left)) as usize;
+    let h = (i64::from(r.bottom) - i64::from(r.top)) as usize;
+    let x = (i64::from(r.left) - i64::from(bounds.left)) as usize;
+    let y = (i64::from(r.top) - i64::from(bounds.top)) as usize;
+    for row in 0..h {
+        let dst = ((y + row) * width + x) * 4;
+        let src = row * w * 4;
+        for (out, input) in pixels[dst..dst + w * 4]
+            .chunks_exact_mut(4)
+            .zip(source[src..src + w * 4].chunks_exact(4))
+        {
+            out.copy_from_slice(&[input[2], input[1], input[0], 255]);
+        }
+    }
+}
+
 #[cfg(windows)]
 mod native {
     use super::*;
@@ -85,7 +159,8 @@ mod native {
     use tauri::Manager;
     use windows_sys::Win32::{
         Foundation::{LPARAM, RECT},
-        Graphics::Gdi::*,
+        Graphics::{Dwm::DwmFlush, Gdi::*},
+        UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
     };
 
     static CAPTURING: AtomicBool = AtomicBool::new(false);
@@ -154,29 +229,53 @@ mod native {
         }
         Ok(list)
     }
-    fn bounds(monitors: &[Monitor]) -> DesktopRect {
-        monitors
-            .iter()
-            .skip(1)
-            .fold(monitors[0].rect, |a, m| DesktopRect {
-                left: a.left.min(m.rect.left),
-                top: a.top.min(m.rect.top),
-                right: a.right.max(m.rect.right),
-                bottom: a.bottom.max(m.rect.bottom),
-            })
-    }
     pub fn list() -> Result<Vec<CaptureMonitor>, String> {
         Ok(monitors()?.into_iter().map(|m| m.info).collect())
     }
 
-    fn capture(r: DesktopRect, region: Option<CaptureRegion>) -> Result<CapturedScreen, String> {
-        let width = (i64::from(r.right) - i64::from(r.left)) as u32;
-        let height = (i64::from(r.bottom) - i64::from(r.top)) as u32;
+    struct DpiGuard(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+    impl DpiGuard {
+        fn new() -> Result<Self, String> {
+            let previous =
+                unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+            if previous.is_null() {
+                Err("Unable to set capture DPI awareness".into())
+            } else {
+                Ok(Self(previous))
+            }
+        }
+    }
+    impl Drop for DpiGuard {
+        fn drop(&mut self) {
+            unsafe {
+                SetThreadDpiAwarenessContext(self.0);
+            }
+        }
+    }
+
+    fn capture(
+        bounds: DesktopRect,
+        enabled: &[DesktopRect],
+        region: Option<CaptureRegion>,
+    ) -> Result<CapturedScreen, String> {
+        let width = bounds
+            .right
+            .checked_sub(bounds.left)
+            .filter(|n| *n > 0)
+            .ok_or("Invalid capture bounds")? as u32;
+        let height = bounds
+            .bottom
+            .checked_sub(bounds.top)
+            .filter(|n| *n > 0)
+            .ok_or("Invalid capture bounds")? as u32;
         let len = (width as usize)
             .checked_mul(height as usize)
             .and_then(|n| n.checked_mul(4))
             .ok_or("Capture is too large")?;
         let mut pixels = vec![0u8; len];
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
         unsafe {
             let dc = GetDC(null_mut());
             if dc.is_null() {
@@ -187,55 +286,61 @@ mod native {
                 ReleaseDC(null_mut(), dc);
                 return Err("Unable to create capture DC".into());
             }
-            let bitmap = CreateCompatibleBitmap(dc, width as i32, height as i32);
-            if bitmap.is_null() {
-                DeleteDC(mem);
-                ReleaseDC(null_mut(), dc);
-                return Err("Unable to create capture bitmap".into());
-            }
-            let old = SelectObject(mem, bitmap);
-            let copied = BitBlt(
-                mem,
-                0,
-                0,
-                width as i32,
-                height as i32,
-                dc,
-                r.left,
-                r.top,
-                SRCCOPY | CAPTUREBLT,
-            );
-            SelectObject(mem, old);
-            let mut bmi: BITMAPINFO = zeroed();
-            bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            bmi.bmiHeader.biWidth = width as i32;
-            bmi.bmiHeader.biHeight = -(height as i32);
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            let lines = if copied != 0 {
-                GetDIBits(
-                    mem,
-                    bitmap,
-                    0,
-                    height,
-                    pixels.as_mut_ptr().cast(),
-                    &mut bmi,
-                    DIB_RGB_COLORS,
-                )
-            } else {
-                0
-            };
-            DeleteObject(bitmap);
+            let result: Result<(), String> = (|| {
+                for &r in enabled {
+                    let w = r
+                        .right
+                        .checked_sub(r.left)
+                        .filter(|n| *n > 0)
+                        .ok_or("Invalid monitor bounds")?;
+                    let h = r
+                        .bottom
+                        .checked_sub(r.top)
+                        .filter(|n| *n > 0)
+                        .ok_or("Invalid monitor bounds")?;
+                    let size = (w as usize)
+                        .checked_mul(h as usize)
+                        .and_then(|n| n.checked_mul(4))
+                        .ok_or("Capture is too large")?;
+                    let mut monitor_pixels = vec![0u8; size];
+                    let bitmap = CreateCompatibleBitmap(dc, w, h);
+                    if bitmap.is_null() {
+                        return Err("Unable to create capture bitmap".into());
+                    }
+                    let old = SelectObject(mem, bitmap);
+                    let copied = BitBlt(mem, 0, 0, w, h, dc, r.left, r.top, SRCCOPY | CAPTUREBLT);
+                    SelectObject(mem, old);
+                    let mut bmi: BITMAPINFO = zeroed();
+                    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+                    bmi.bmiHeader.biWidth = w;
+                    bmi.bmiHeader.biHeight = -h;
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 32;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+                    let lines = if copied != 0 {
+                        GetDIBits(
+                            mem,
+                            bitmap,
+                            0,
+                            h as u32,
+                            monitor_pixels.as_mut_ptr().cast(),
+                            &mut bmi,
+                            DIB_RGB_COLORS,
+                        )
+                    } else {
+                        0
+                    };
+                    DeleteObject(bitmap);
+                    if lines != h {
+                        return Err("Unable to capture screen pixels".into());
+                    }
+                    copy_monitor_pixels(&mut pixels, width as usize, bounds, r, &monitor_pixels);
+                }
+                Ok(())
+            })();
             DeleteDC(mem);
             ReleaseDC(null_mut(), dc);
-            if lines != height as i32 {
-                return Err("Unable to capture screen pixels".into());
-            }
-        }
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-            pixel[3] = 255;
+            result?;
         }
         let mut png = Vec::new();
         {
@@ -274,6 +379,7 @@ mod native {
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map_err(|_| "A capture is already in progress")?;
         let _guard = Guard;
+        let _dpi = DpiGuard::new()?;
         let app2 = app.clone();
         let hidden = on_main(
             &app,
@@ -302,26 +408,33 @@ mod native {
         )??;
         let result = (|| {
             let monitors = monitors()?;
-            let desktop = bounds(&monitors);
-            let selection = if automatic {
-                Some(desktop)
-            } else {
-                selector::select(desktop)?
-            };
-            let Some(selection) = selection else {
-                return Ok(None);
-            };
-            let r = selection.normalized();
-            let region = r.region(desktop)?;
-            if monitors
+            let displays: Vec<_> = monitors
                 .iter()
-                .any(|m| disabled.contains(&m.info.id) && r.intersects(m.rect))
-            {
-                return Err("Capture intersects a disabled monitor".into());
+                .map(|m| DisplayGeometry {
+                    id: m.info.id.clone(),
+                    rect: m.rect,
+                })
+                .collect();
+            let (desktop, enabled) = enabled_geometry(&displays, &disabled)?;
+            let region = if automatic {
+                None
+            } else {
+                let Some(selection) = selector::select(desktop)? else {
+                    return Ok(None);
+                };
+                let Some(region) =
+                    selection_region(selection, desktop, &enabled, &displays, &disabled)?
+                else {
+                    return Ok(None);
+                };
+                Some(region)
+            };
+            if unsafe { DwmFlush() } < 0 {
+                return Err("Could not synchronize windows before capture".into());
             }
-            let image = capture(r, if automatic { None } else { Some(region) })?;
+            let image = capture(desktop, &enabled, region)?;
             if automatic {
-                selector::flash(&monitors.iter().map(|m| m.rect).collect::<Vec<_>>())?;
+                selector::flash(&enabled)?;
             }
             Ok(Some(image))
         })();
@@ -396,6 +509,70 @@ pub async fn automatic_capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> DesktopRect {
+        DesktopRect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn configuration_and_manual_selection_respect_enabled_displays() {
+        let displays = vec![
+            DisplayGeometry {
+                id: "left".into(),
+                rect: rect(-10, 0, 0, 10),
+            },
+            DisplayGeometry {
+                id: "middle".into(),
+                rect: rect(0, 0, 10, 10),
+            },
+            DisplayGeometry {
+                id: "right".into(),
+                rect: rect(10, 0, 20, 10),
+            },
+        ];
+        let disabled = vec!["middle".into()];
+        let (bounds, enabled) = enabled_geometry(&displays, &disabled).unwrap();
+        assert_eq!(bounds, rect(-10, 0, 20, 10));
+        assert_eq!(enabled, vec![displays[0].rect, displays[2].rect]);
+        assert!(
+            selection_region(rect(-5, 0, 15, 5), bounds, &enabled, &displays, &disabled).is_err()
+        );
+        assert!(
+            selection_region(rect(-10, 0, -7, 5), bounds, &enabled, &displays, &disabled)
+                .unwrap()
+                .is_none()
+        );
+        let region = selection_region(rect(-10, 0, -5, 5), bounds, &enabled, &displays, &disabled)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (region.x, region.y, region.width, region.height),
+            (0, 0, 5, 5)
+        );
+        assert!(
+            enabled_geometry(&displays, &["left".into(), "middle".into(), "right".into()]).is_err()
+        );
+        let gaps = vec![displays[0].clone(), displays[2].clone()];
+        let (bounds, enabled) = enabled_geometry(&gaps, &[]).unwrap();
+        assert!(selection_region(rect(1, 0, 9, 5), bounds, &enabled, &gaps, &[]).is_err());
+    }
+
+    #[test]
+    fn monitor_pixel_copy_preserves_black_gaps_and_disabled_regions() {
+        let bounds = rect(-1, 0, 4, 1);
+        let mut pixels = vec![0, 0, 0, 255].repeat(5);
+        copy_monitor_pixels(&mut pixels, 5, bounds, rect(-1, 0, 0, 1), &[1, 2, 3, 0]);
+        copy_monitor_pixels(&mut pixels, 5, bounds, rect(3, 0, 4, 1), &[4, 5, 6, 0]);
+        assert_eq!(
+            pixels,
+            vec![3, 2, 1, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 6, 5, 4, 255]
+        );
+    }
+
     #[test]
     fn geometry_normalizes_and_offsets() {
         let bounds = DesktopRect {
