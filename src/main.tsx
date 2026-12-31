@@ -99,7 +99,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       ? { ...previous, projects: previous.projects.map(project => project.id === previous.activeProjectId ? { ...project, draft: value } : project) }
       : { ...previous, blankDraft: value });
   }
-  const attachments: CaptureAttachment[] = active?.draftAttachments ?? state?.blankDraftAttachments ?? [];
+  const attachments: CaptureAttachment[] = (active ? active.draftAttachments : state?.blankDraftAttachments) ?? [];
   async function selectRegion() {
     if (!stateRef.current || busyRef.current) return;
     setBusyState(true);
@@ -114,7 +114,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       update(previous => projectId
         ? { ...previous, projects: previous.projects.map(project => project.id === projectId ? { ...project, draftAttachments: [...(project.draftAttachments ?? []), attachment] } : project) }
         : { ...previous, blankDraftAttachments: [...(previous.blankDraftAttachments ?? []), attachment] });
-      await flush.settled();
+      if (!await flush.settled()) setError("The screenshot could not be saved. Retry saving or remove it before submitting.");
     } catch { setError("Screenshot capture failed. Existing attachments have been preserved."); }
     finally { setBusyState(false); }
   }
@@ -170,6 +170,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       <div className="project-heading"><button aria-label="Back" onClick={() => setView("prompt")}>←</button><h1>Settings</h1></div>
       <label><input type="checkbox" checked={settings.automaticCapture} onChange={event => changeSettings({ ...settings, automaticCapture: event.target.checked })} /> Automatic capture</label>
       <label><input type="checkbox" checked={settings.visualCallouts} onChange={event => changeSettings({ ...settings, visualCallouts: event.target.checked })} /> Visual callouts</label>
+      <p>Automatic captures and visual callouts will be used when AI guidance is available.</p>
       <h2>Capture monitors</h2><button onClick={() => void refreshMonitors()}>Refresh monitors</button>
       {monitorError && <p>Monitors unavailable.</p>}
       {!monitorError && monitors.length === 0 && <p>No connected monitors.</p>}

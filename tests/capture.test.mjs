@@ -55,5 +55,12 @@ test("blank attachments transfer on initial submission and project drafts stay i
     state = await store.load();
     assert.deepEqual(state.blankDraftAttachments, []);
     assert.deepEqual(state.projects[0].draftAttachments, [image]);
+    const checkpoint = { ...image, id: "check", capturedAt: 2 };
+    state.projects[0].screenChecks = [checkpoint];
+    await store.save(state);
+    assert.deepEqual((await store.load()).projects[0].screenChecks, [checkpoint]);
+    state.blankDraftAttachments = [{ ...image, region: { x: 8, y: 0, width: 3, height: 4 } }];
+    await assert.rejects(store.save(state), /Invalid project data/);
+    assert.deepEqual((await store.load()).blankDraftAttachments, []);
   } finally { if (!originalCrypto) delete globalThis.crypto; await server.close(); }
 });

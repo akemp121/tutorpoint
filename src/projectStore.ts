@@ -12,6 +12,8 @@ export interface Project {
   prompts: ProjectPrompt[];
   draft: string;
   draftAttachments?: CaptureAttachment[];
+  /** Standalone screen checks, in capture order. Agent capture is wired in later. */
+  screenChecks?: CaptureAttachment[];
 }
 
 export interface ProjectState {
@@ -31,11 +33,22 @@ const STORAGE_KEY = "tutorpoint.projects.v1";
 const emptyState = (): ProjectState => ({ projects: [], activeProjectId: null, blankDraft: "" });
 const copy = (state: ProjectState): ProjectState => JSON.parse(JSON.stringify(state));
 
+function validAttachments(attachments: CaptureAttachment[] | undefined): boolean {
+  return attachments === undefined || (Array.isArray(attachments) && attachments.every(attachment => {
+    if (!attachment || typeof attachment.id !== "string" || !attachment.id || !Number.isSafeInteger(attachment.capturedAt) ||
+        !Number.isSafeInteger(attachment.width) || attachment.width <= 0 || !Number.isSafeInteger(attachment.height) || attachment.height <= 0) return false;
+    const region = attachment.region;
+    return region === null || (!!region && [region.x, region.y, region.width, region.height].every(Number.isSafeInteger) &&
+      region.x >= 0 && region.y >= 0 && region.width > 0 && region.height > 0 &&
+      region.x + region.width <= attachment.width && region.y + region.height <= attachment.height);
+  }));
+}
+
 function parseState(raw: string): ProjectState {
   const value: unknown = JSON.parse(raw);
   if (!value || typeof value !== "object") throw new Error("Invalid project data");
   const state = value as ProjectState;
-  if (!Array.isArray(state.projects) || typeof state.blankDraft !== "string" ||
+  if (!Array.isArray(state.projects) || typeof state.blankDraft !== "string" || !validAttachments(state.blankDraftAttachments) ||
       !(state.activeProjectId === null || typeof state.activeProjectId === "string")) {
     throw new Error("Invalid project data");
   }
@@ -43,8 +56,9 @@ function parseState(raw: string): ProjectState {
   for (const project of state.projects) {
     if (!project || typeof project.id !== "string" || !project.id || ids.has(project.id) ||
         typeof project.name !== "string" || typeof project.draft !== "string" ||
+        !validAttachments(project.draftAttachments) || !validAttachments(project.screenChecks) ||
         !Array.isArray(project.prompts) || project.prompts.length === 0 ||
-        !project.prompts.every((prompt) => prompt && typeof prompt.text === "string" &&
+        !project.prompts.every((prompt) => prompt && typeof prompt.text === "string" && validAttachments(prompt.attachments) &&
           typeof prompt.submittedAt === "string" && Number.isFinite(Date.parse(prompt.submittedAt)))) {
       throw new Error("Invalid project data");
     }
