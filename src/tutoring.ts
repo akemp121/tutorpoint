@@ -155,5 +155,6 @@ export function tutoringContext(state?: TutoringState): string {
     latestGroupOverview: group.overview.slice(0, 2000),
     viewedInstruction: steps[plan.viewed]?.slice(0, 3000),
     currentInstruction: steps[plan.completed]?.slice(0, 3000),
+    lastCompletedInstruction: plan.completed ? steps[plan.completed - 1]?.slice(0, 3000) : undefined,
   });
 }

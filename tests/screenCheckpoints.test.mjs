@@ -32,6 +32,12 @@ test("checkpoint selection, persistence, recovery and isolation", async () => {
     state = recoverInterrupted(state);
     assert.equal(state.projects[0].pendingPostDoneCheck, false);
     assert.equal(state.projects[0].postDoneCheckInterrupted, true);
+    const draftImage = image("draft", 10);
+    const synthetic = { ...state, projects: [{ ...state.projects[0], draft: "keep my draft", draftAttachments: [draftImage], prompts: [...state.projects[0].prompts, { ...prompt, screenCheck: true, response: { status: "streaming", text: "partial" } }] }, state.projects[1]] };
+    const recovered = recoverInterrupted(synthetic).projects[0];
+    assert.equal(recovered.draft, "keep my draft");
+    assert.deepEqual(recovered.draftAttachments, [draftImage]);
+    assert.equal(recovered.prompts.at(-1).response.status, "interrupted");
     await store.save(state);
     assert.equal((await store.load()).projects[0].postDoneCheckInterrupted, true);
     recordScreenCheck(state.projects[0], image("later-check", 9));

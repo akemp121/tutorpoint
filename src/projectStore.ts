@@ -24,6 +24,12 @@ export interface ProjectPrompt {
   text: string;
   submittedAt: string;
   attachments?: CaptureAttachment[];
+  /** Synthetic screen-check turns must not replace an unrelated draft on recovery. */
+  screenCheck?: boolean;
+  /** Automatic/user-authorized capture belonging to this turn, including first-turn promotion. */
+  screenCheckCaptureId?: string;
+  /** Retained source of a request redirected before it was answered. */
+  redirectedToFreshProject?: boolean;
   response?: AiResponse;
 }
 
@@ -42,6 +48,7 @@ export interface Project {
   latestScreenCaptureId?: string;
   pendingPostDoneCheck?: boolean;
   postDoneCheckInterrupted?: boolean;
+  declinedProjectShifts?: string[];
 }
 
 export interface ProjectState {
@@ -75,6 +82,9 @@ function validAttachments(attachments: CaptureAttachment[] | undefined): boolean
 
 function validPrompt(prompt: ProjectPrompt): boolean {
   if (!prompt || typeof prompt.text !== "string" || !validAttachments(prompt.attachments) ||
+      (prompt.screenCheck !== undefined && typeof prompt.screenCheck !== "boolean") ||
+      (prompt.redirectedToFreshProject !== undefined && typeof prompt.redirectedToFreshProject !== "boolean") ||
+      (prompt.screenCheckCaptureId !== undefined && !prompt.attachments?.some(item => item.id === prompt.screenCheckCaptureId)) ||
       typeof prompt.submittedAt !== "string" || !Number.isFinite(Date.parse(prompt.submittedAt))) return false;
   const response = prompt.response;
   return response === undefined || (!!response && ["streaming", "complete", "interrupted"].includes(response.status) &&
@@ -86,7 +96,7 @@ function validPrompt(prompt: ProjectPrompt): boolean {
 
 /** Retain a standalone check and select it as the current historical evidence. */
 export function recordScreenCheck(project: Project, capture: CaptureAttachment): void {
-  project.screenChecks = [...(project.screenChecks ?? []), capture];
+  if (!project.screenChecks?.some(item => item.id === capture.id)) project.screenChecks = [...(project.screenChecks ?? []), capture];
   project.latestScreenCaptureId = capture.id;
 }
 
@@ -119,7 +129,7 @@ export function recoverInterrupted(state: ProjectState): ProjectState {
     const response = prompt?.response;
     if (!prompt || response?.status !== "streaming") return recovered;
     changed = true;
-    return { ...recovered, draft: prompt.text, draftAttachments: prompt.attachments ?? [], prompts: [
+    return { ...recovered, ...(prompt.screenCheck ? {} : { draft: prompt.text, draftAttachments: prompt.attachments ?? [] }), prompts: [
       ...project.prompts.slice(0, -1), { ...prompt, response: { ...response, status: "interrupted" as const, error } },
     ] };
   });
@@ -144,6 +154,7 @@ function parseState(raw: string): ProjectState {
     if (!project || typeof project.id !== "string" || !project.id || ids.has(project.id) ||
         typeof project.name !== "string" || typeof project.draft !== "string" ||
         !validAttachments(project.draftAttachments) || !validAttachments(project.screenChecks) ||
+        (project.declinedProjectShifts !== undefined && (!Array.isArray(project.declinedProjectShifts) || project.declinedProjectShifts.length > 12 || !project.declinedProjectShifts.every(value => typeof value === "string" && value.length <= 1000))) ||
         !Array.isArray(project.prompts) || project.prompts.length === 0 || !project.prompts.every(validPrompt) ||
         (project.latestScreenCaptureId !== undefined && (typeof project.latestScreenCaptureId !== "string" || !project.latestScreenCaptureId || !latestScreenCapture(project))) ||
         (project.pendingPostDoneCheck !== undefined && typeof project.pendingPostDoneCheck !== "boolean") ||

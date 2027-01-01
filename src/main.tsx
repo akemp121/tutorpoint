@@ -9,15 +9,20 @@ import { CaptureImage } from "./CaptureImages";
 import { loadCaptureSettings, saveCaptureSettings, type CaptureAttachment, type CaptureMonitor, type CaptureSettings } from "./capture";
 
 import { invoke } from "@tauri-apps/api/core";
-import { createProjectStore, recoverInterrupted, type ProjectPrompt, type ProjectState } from "./projectStore";
+import { createProjectStore, latestScreenCapture, recordScreenCheck, recoverInterrupted, type Project, type ProjectPrompt, type ProjectState } from "./projectStore";
+import { FreshProjectSuggestion, type FreshProjectDecision } from "./FreshProjectSuggestion";
+import { copyFreshProjectAttachments, hasBlankDraft, openFreshProject } from "./freshProject";
+import { createCalloutController } from "./visualCallouts";
+import type { TutoringCallout } from "./tutoringProtocol";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { DismissibleError } from "./DismissibleError";
 import { OpenAiSettings } from "./OpenAiSettings";
 import { loadAiOptions, saveAiOptions } from "./openAiPreferences";
-import { aiError, generateTitle, makeUserItem, materialize, prepareImages, streamAnswer, streamTutoringAnswer, usedCaptureIds, validateImageBudget, type AiOptions, type Answer, type TurnControl } from "./aiConversation";
-import { beginTurn, contextFor, replaceProject, setComposer, updateTurn } from "./aiProject";
-import { applyTutoring, completeTutoringStep, emptyTutoring, navigateTutoring, tutoringContext, tutoringSteps } from "./tutoring";
-import { HistoricalTutoringPlan, TutoringGuidance } from "./TutoringGuidance";
+import { aiError, generateTitle, makeUserItem, materialize, prepareImages, requestOpenAi, streamAnswer, streamTutoringAnswer, usedCaptureIds, validateImageBudget, type AiOptions, type Answer, type TurnControl } from "./aiConversation";
+import { decideScreen } from "./screenDecision";
+import { beginTurn, contextFor, recordTurnEvidence, replaceProject, setComposer, updateTurn } from "./aiProject";
+import { applyTutoring, completeTutoringStep, emptyTutoring, navigateTutoring, reviseTutoring, tutoringContext, tutoringSteps } from "./tutoring";
+import { HistoricalTutoringPlan, SupersededTutoringGuidance, TutoringGuidance } from "./TutoringGuidance";
 
 export interface ProjectPersistence {
   load(): Promise<ProjectState>;
@@ -48,6 +53,12 @@ function StopIcon() {
 }
 
 type Activity = { searching: boolean; stopping: boolean; preparing?: boolean; preview?: ProjectPrompt };
+type ScreenAnalysis = { id: string; capture: CaptureAttachment; control: AbortController; postDone: boolean };
+type FreshChoice = { reason: string; blankAtChoice: ProjectState; resolve: (value: FreshProjectDecision) => void };
+const calloutController = createCalloutController({
+  show: ({ captureId, rect }) => invoke<boolean>("show_visual_callout", { captureId, rect }),
+  dismiss: () => invoke<void>("dismiss_visual_callout"),
+});
 const noPrompts: ProjectPrompt[] = [];
 const stoppedMessage = "Response stopped.";
 const missingKeyMessage = "Add your OpenAI API key in Settings before sending. Your draft is unchanged.";
@@ -81,6 +92,11 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const workArea = useRef<HTMLDivElement | null>(null);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
   const [activity, setActivity] = useState<Record<string, Activity>>({});
+  const [captureChoices, setCaptureChoices] = useState<Record<string, { dismissed: boolean; resolve: (choice: "allow" | "decline" | "cancel") => void }>>({});
+  const [postDoneRetries, setPostDoneRetries] = useState<Record<string, CaptureAttachment>>({});
+  const [freshChoices, setFreshChoices] = useState<Record<string, FreshChoice>>({});
+  const [calloutCandidate, setCalloutCandidate] = useState<{ id: string; capture: CaptureAttachment; callout: TutoringCallout; guidance: Project["tutoring"] } | null>(null);
+  const [calloutVisible, setCalloutVisible] = useState(false);
   const [dismissedErrors, setDismissedErrors] = useState<ReadonlySet<string>>(new Set());
   function dismissError(key: string) { setDismissedErrors(previous => new Set(previous).add(key)); }
   const [aiOptions, setAiOptions] = useState(loadAiOptions);
@@ -228,30 +244,58 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       panel.scrollTop = panel.scrollHeight - panel.clientHeight;
     }
   }, [turnKey, view, savedPrompts]);
-  const composerLocked = !!currentActivity || pending?.status === "pending" || active?.prompts[active.prompts.length - 1]?.response?.status === "streaming";
+  const composerLocked = !!currentActivity || !!active?.pendingPostDoneCheck || pending?.status === "pending" || active?.prompts[active.prompts.length - 1]?.response?.status === "streaming";
   const tutoring = active?.tutoring;
   const plan = tutoring?.activePlan == null ? undefined : tutoring.plans[tutoring.activePlan];
   const planAnchor = plan?.groups[plan.groups.length - 1]?.promptIndex;
-  function viewStep(delta: -1 | 1) {
-    if (!scope || savingStep === scope) return;
-    update(previous => replaceProject(previous, scope, project => project.tutoring ? {
-      ...project, tutoring: navigateTutoring(project.tutoring, delta),
-    } : project));
+  const planComplete = !!plan && plan.completed === tutoringSteps(plan).length;
+  const hidingNextStep = !!active?.pendingPostDoneCheck && !planComplete;
+  const viewedIndex = plan ? (hidingNextStep ? Math.min(plan.viewed, Math.max(0, plan.completed - 1)) : plan.viewed) : 0;
+  useEffect(() => {
+    let live = true;
+    setCalloutVisible(false);
+    if (!calloutCandidate) return;
+    if (!settings.visualCallouts || view !== "prompt" || viewer || scope !== calloutCandidate.id || tutoring !== calloutCandidate.guidance || active?.latestScreenCaptureId !== calloutCandidate.capture.id) {
+      setCalloutCandidate(null);
+      return;
+    }
+    if (composerLocked) return;
+    void calloutController.place(calloutCandidate.callout, calloutCandidate.capture, () => live).then(shown => { if (live) setCalloutVisible(shown); });
+    return () => { live = false; void calloutController.dismiss(); };
+  }, [calloutCandidate, settings, view, viewer, scope, tutoring, composerLocked, active?.latestScreenCaptureId]);
+  function viewStep(index: number) {
+    if (!scope || !plan) return;
+    update(previous => replaceProject(previous, scope, project => {
+      let next = project.tutoring;
+      if (!next || !Number.isInteger(index) || index < 0 || index > (hidingNextStep ? plan.completed - 1 : plan.completed)) return project;
+      const current = next.activePlan === null ? undefined : next.plans[next.activePlan];
+      if (!current || index === current.viewed) return project;
+      let from = current.viewed;
+      while (from !== index) {
+        const delta = from < index ? 1 : -1;
+        next = navigateTutoring(next, delta);
+        from += delta;
+      }
+      return { ...project, tutoring: next };
+    }));
   }
   async function doneStep() {
-    if (!scope || !plan || !tutoring || busyRef.current || committingTurn.current || runs.current.has(scope) || flush.isClosing()) return;
+    if (!scope || !plan || !tutoring || composerLocked || busyRef.current || committingTurn.current || runs.current.has(scope) || flush.isClosing()) return;
+    setCalloutCandidate(null);
     if (plan.viewed !== plan.completed || plan.completed >= tutoringSteps(plan).length) return;
     setSavingStep(scope);
     try {
-      await withTurnStorage(new AbortController().signal, async previous => {
+      const saved = await withTurnStorage(new AbortController().signal, async previous => {
         const current = previous.projects.find(project => project.id === scope);
-        if (current?.tutoring !== tutoring || previous.activeProjectId !== scope) return;
-        const next = replaceProject(previous, scope, project => ({ ...project, tutoring: completeTutoringStep(tutoring) }));
-        if (await flush.commit(next, true)) {
-          publish(next);
-          setError(message => message.startsWith("Step progress could not be saved.") ? "" : message);
-        } else setError("Step progress could not be saved. Press Done to try again.");
+        if (current?.tutoring !== tutoring || previous.activeProjectId !== scope) return false;
+        const next = replaceProject(previous, scope, project => ({ ...project, tutoring: completeTutoringStep(tutoring), pendingPostDoneCheck: true, postDoneCheckInterrupted: false }));
+        if (!await flush.commit(next, true)) return false;
+        publish(next);
+        setError(message => message.startsWith("Step progress could not be saved.") ? "" : message);
+        return true;
       });
+      if (!saved) { setError("Step progress could not be saved. Press Done to try again."); return; }
+      void runScreenCheck(scope, true);
     } catch {
       setError("Step progress could not be saved. Press Done to try again.");
     } finally { setSavingStep(null); }
@@ -336,9 +380,15 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     stateRef.current = next;
     setState(next);
   }
-  async function persistTurn(source: string | null, id: string, prompt: ProjectPrompt, signal: AbortSignal) {
+  async function persistTurn(source: string | null, id: string, prompt: ProjectPrompt, signal: AbortSignal, preserveDraft = false) {
     return withTurnStorage(signal, async previous => {
-      const next = beginTurn(previous, source, id, prompt);
+      if (source && !previous.projects.some(project => project.id === source) && !previous.pendingFirst?.some(entry => entry.id === source)) return false;
+      const started = beginTurn(previous, source, id, prompt);
+      const next = replaceProject(started, id, project => {
+        const original = preserveDraft ? previous.projects.find(item => item.id === id) : undefined;
+        const copy = original ? { ...project, draft: original.draft, draftAttachments: original.draftAttachments } : project;
+        return recordTurnEvidence(copy, prompt);
+      });
       if (!await flush.commit(next)) return false;
       if (blankRun.current === id) blankRun.current = null;
       publish(next);
@@ -353,17 +403,167 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     if (project?.titleState !== "prompt") return { completed };
     return { completed: replaceProject(completed, id, item => ({ ...item, titleState: "attempted" })), titlePrompt: project.prompts[0].text };
   }
-  async function send() {
-    if (!stateRef.current || busyRef.current || committingTurn.current || flush.isClosing() || composerLocked || !draft.trim() || (!scope && blankRun.current)) return;
-    const id = scope ?? crypto.randomUUID();
-    if (runs.current.has(id)) return;
+  function errorFor(id: string, message: string) {
+    if (stateRef.current?.activeProjectId === id) setError(message);
+  }
+  function keepAnalysisRetry(id: string, capture: CaptureAttachment | undefined) {
+    setPostDoneRetries(previous => {
+      const next = { ...previous };
+      if (capture) next[id] = capture;
+      else delete next[id];
+      return next;
+    });
+  }
+  async function continueAfterCheck(id: string) {
+    try {
+      const saved = await withTurnStorage(new AbortController().signal, async previous => {
+        if (!previous.projects.some(project => project.id === id && project.pendingPostDoneCheck)) return true;
+        const next = replaceProject(previous, id, project => ({ ...project, pendingPostDoneCheck: false }));
+        if (!await flush.commit(next, true)) return false;
+        publish(next);
+        return true;
+      });
+      if (saved) keepAnalysisRetry(id, undefined);
+      else errorFor(id, "The screen check could not be finalized; your completed progress is saved. Try continuing again or restart.");
+    } catch { /* A close or deletion supersedes the check; recovery clears any durable pending flag. */ }
+  }
+  async function persistScreenCheck(id: string, capture: CaptureAttachment, signal: AbortSignal) {
+    return withTurnStorage(signal, async previous => {
+      if (!previous.projects.some(project => project.id === id)) return false;
+      const next = replaceProject(previous, id, project => {
+        const copy = { ...project };
+        recordScreenCheck(copy, capture);
+        return copy;
+      });
+      if (!await flush.commit(next, true)) return false;
+      publish(next);
+      return true;
+    });
+  }
+  async function takeScreen(projectId: string | null, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const capture = await invoke<CaptureAttachment | null>("automatic_capture", { projectId, disabledMonitorIds: loadCaptureSettings().disabledMonitorIds });
+    signal.throwIfAborted();
+    return capture;
+  }
+  async function runScreenCheck(id: string, postDone: boolean, retry?: CaptureAttachment) {
+    if (runs.current.has(id) || flush.isClosing()) return;
     const control = new AbortController();
     runs.current.set(id, control);
-    if (!scope) blankRun.current = id;
-    const prompt: ProjectPrompt = { text: draft, attachments, submittedAt: new Date().toISOString() };
+    markActivity(id, { preparing: true });
+    if (stateRef.current?.activeProjectId === id) { setError(""); setCalloutCandidate(null); }
+    let savedCapture = retry;
+    let holdForRetry = false;
+    try {
+      if (!await invoke<boolean>("ai_key_status")) throw new Error(missingKeyMessage);
+      control.signal.throwIfAborted();
+      const current = stateRef.current?.projects.find(project => project.id === id);
+      if (!current?.tutoring) return;
+      if (postDone && !retry) {
+        const decision = await decideScreen({ phase: "post_done", prompt: "The user marked the current step done.", context: tutoringContext(current.tutoring), hasScreenshot: !!latestScreenCapture(current), suppressFreshProject: true }, aiOptions, { signal: control.signal }, requestOpenAi);
+        control.signal.throwIfAborted();
+        if (decision.kind !== "agent_capture") return;
+        if (!loadCaptureSettings().automaticCapture) {
+          const permission = await askCapturePermission(id, control.signal);
+          if (permission !== "allow") {
+            errorFor(id, "Continuing without a new screen check; the completed step has not been visually verified.");
+            return;
+          }
+        }
+      }
+      if (!savedCapture) {
+        const capture = await takeScreen(id, control.signal);
+        if (!capture) throw new Error("A screen check could not capture an enabled monitor.");
+        if (!await persistScreenCheck(id, capture, control.signal)) throw new Error("The screen check could not be saved.");
+        savedCapture = capture;
+      }
+      control.signal.throwIfAborted();
+      const success = await send({ id, capture: savedCapture, control, postDone });
+      if (!success && postDone && !control.signal.aborted) holdForRetry = true;
+    } catch (error) {
+      if (!control.signal.aborted) {
+        errorFor(id, (postDone && !savedCapture ? "Continuing without screen verification. " : "") + aiError(error));
+        holdForRetry = postDone && !!savedCapture;
+      }
+    } finally {
+      if (holdForRetry && savedCapture && stateRef.current?.projects.some(project => project.id === id)) keepAnalysisRetry(id, savedCapture);
+      else if (postDone) await continueAfterCheck(id);
+      if (runs.current.get(id) === control) runs.current.delete(id);
+      markActivity(id, null);
+    }
+  }
+  function askCapturePermission(id: string, signal: AbortSignal): Promise<"allow" | "decline" | "cancel"> {
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = (choice: "allow" | "decline" | "cancel") => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", abort);
+        setCaptureChoices(previous => { const next = { ...previous }; delete next[id]; return next; });
+        resolve(choice);
+      };
+      const abort = () => finish("cancel");
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) { finish("cancel"); return; }
+      setCaptureChoices(previous => ({ ...previous, [id]: { dismissed: false, resolve: finish } }));
+    });
+  }
+  function askFreshProject(id: string, reason: string, blankAtChoice: ProjectState, signal: AbortSignal): Promise<FreshProjectDecision> {
+    return new Promise(resolve => {
+      const finish = (choice: FreshProjectDecision) => {
+        signal.removeEventListener("abort", abort);
+        setFreshChoices(previous => { const next = { ...previous }; delete next[id]; return next; });
+        resolve(choice);
+      };
+      const abort = () => finish("stay");
+      if (signal.aborted) { abort(); return; }
+      signal.addEventListener("abort", abort, { once: true });
+      setFreshChoices(previous => ({ ...previous, [id]: { reason, blankAtChoice, resolve: finish } }));
+    });
+  }
+  async function transferFreshProject(id: string, prompt: ProjectPrompt, blankAtChoice: ProjectState, choice: FreshProjectDecision, signal: AbortSignal) {
+    // Store the source before reading scoped native images, without answering it in this project.
+    const retained = await withTurnStorage(signal, async previous => {
+      if (!previous.projects.some(project => project.id === id)) return false;
+      const next = replaceProject(previous, id, project => {
+        const redirected = { ...prompt, redirectedToFreshProject: true };
+        return recordTurnEvidence({ ...project, prompts: [...project.prompts, redirected] }, redirected);
+      });
+      if (!await flush.commit(next, true)) return false;
+      publish(next);
+      return true;
+    });
+    if (!retained) throw new Error("The request could not be retained in the current project.");
+    const copied = choice === "transfer" ? await copyFreshProjectAttachments(prompt, captureId => invoke<string>("copy_capture_to_blank", { projectId: id, id: captureId }), signal) : undefined;
+    await withTurnStorage(signal, async previous => {
+      // Do not replace a blank composer which is already submitting another request.
+      if (copied && blankRun.current) throw new Error("The New Project draft is currently submitting. The request remains in the original project.");
+      // Do not steal the active view if the user switched projects during native copying.
+      const next = openFreshProject(previous, blankAtChoice, copied && { text: prompt.text, attachments: copied });
+      if (!await flush.commit(previous.activeProjectId === id ? next : { ...next, activeProjectId: previous.activeProjectId }, true)) throw new Error("The New Project draft could not be saved. The request remains in the original project.");
+      publish(previous.activeProjectId === id ? next : { ...next, activeProjectId: previous.activeProjectId });
+      if (previous.activeProjectId === id) setView("prompt");
+    });
+  }
+  async function send(check?: ScreenAnalysis): Promise<boolean> {
+    if (!check && (!stateRef.current || busyRef.current || committingTurn.current || flush.isClosing() || composerLocked || !draft.trim() || (!scope && blankRun.current))) return false;
+    const source = check?.id ?? scope;
+    const id = source ?? crypto.randomUUID();
+    const origin = stateRef.current?.projects.find(project => project.id === id);
+    if (check ? runs.current.get(id) !== check.control || !origin?.tutoring : runs.current.has(id)) return false;
+    const control = check?.control ?? new AbortController();
+    if (!check) {
+      runs.current.set(id, control);
+      if (!source) blankRun.current = id;
+      setError("");
+      setCalloutCandidate(null);
+    }
+    const checkPrompt = check?.postDone ? "The user marked the previous step Done. Assess what is visible in the saved checkpoint and adapt the remaining guidance only if needed. Do not mark any further steps complete or add work to a completed task." : "Please check my screen and help me understand what is visible in relation to my current guidance.";
+    let prompt: ProjectPrompt = { text: check ? checkPrompt : draft, attachments: check ? [check.capture] : attachments, ...(check ? { screenCheck: true, screenCheckCaptureId: check.capture.id } : {}), submittedAt: new Date().toISOString() };
+    let captureNotice = "";
+    let onlyChecking = !!check;
     const options = aiOptions;
-    const tutoringMode = !active || !!active.tutoring;
-    setError("");
+    const tutoringMode = !origin || !!origin.tutoring;
     markActivity(id, { preview: prompt });
     let submitted = false;
     let text = "";
@@ -386,24 +586,85 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       const configured = await invoke<boolean>("ai_key_status");
       control.signal.throwIfAborted();
       if (!configured) throw new Error(missingKeyMessage);
+      if (tutoringMode && !check) {
+        markActivity(id, { preparing: true });
+        const shiftKey = prompt.text.trim().toLowerCase().replace(/\s+/g, " ").slice(0, 1000);
+        const declined = origin?.declinedProjectShifts ?? [];
+        const context = JSON.stringify({ project: origin?.name, guidance: tutoringContext(origin?.tutoring), recentRequests: origin?.prompts.filter(item => !item.screenCheck && !item.redirectedToFreshProject).slice(-4).map(item => item.text.slice(0, 1500)), declinedProjectShifts: declined });
+        const decision = await decideScreen({ phase: "user_prompt", prompt: prompt.text, context, hasScreenshot: !!prompt.attachments?.length || (!!origin && !!latestScreenCapture(origin)), suppressFreshProject: !origin || declined.includes(shiftKey) }, options, { signal: control.signal }, requestOpenAi).catch(() => ({ kind: "continue" } as const));
+        control.signal.throwIfAborted();
+        if (decision.kind === "fresh_project" && origin) {
+          const blankAtChoice = stateRef.current!;
+          const choice = await askFreshProject(id, decision.explanation, blankAtChoice, control.signal);
+          control.signal.throwIfAborted();
+          if (choice !== "stay") {
+            await transferFreshProject(id, prompt, blankAtChoice, choice, control.signal);
+            return true;
+          }
+          fromRequest(previous => replaceProject(previous, id, project => ({ ...project, declinedProjectShifts: [...new Set([...(project.declinedProjectShifts ?? []), shiftKey])].slice(-12) })));
+        }
+        if (decision.kind === "agent_capture" || decision.kind === "user_capture") {
+          onlyChecking = decision.kind === "user_capture";
+          const permission = decision.kind === "user_capture" || loadCaptureSettings().automaticCapture ? "allow" : await askCapturePermission(id, control.signal);
+          if (permission === "cancel") { control.abort(); control.signal.throwIfAborted(); }
+          if (permission === "decline") captureNotice = "\n\nThe user declined a new screen capture. Do not claim to have seen the current screen; explain any inability to verify.";
+          else {
+            try {
+              const captured = await takeScreen(source, control.signal);
+              if (captured) {
+                const saved = origin ? await persistScreenCheck(id, captured, control.signal) : await withTurnStorage(control.signal, async previous => {
+                  if (source && !previous.pendingFirst?.some(item => item.id === source)) return false;
+                  const next = source ? { ...previous, pendingFirst: previous.pendingFirst?.map(item => item.id === source ? { ...item, prompt: { ...item.prompt, attachments: [...(item.prompt.attachments ?? []), captured], screenCheckCaptureId: captured.id } } : item) } :
+                    { ...previous, blankDraftAttachments: [...(previous.blankDraftAttachments ?? []), captured] };
+                  if (!await flush.commit(next, true)) return false;
+                  publish(next);
+                  return true;
+                });
+                if (!saved) throw new Error("The screen check could not be saved.");
+                prompt = { ...prompt, attachments: [...(prompt.attachments ?? []), captured], screenCheckCaptureId: captured.id };
+              } else {
+                captureNotice = "\n\nA new screen capture was unavailable. Do not claim to have seen the current screen.";
+                if (stateRef.current?.activeProjectId === source) setError("No screen capture was available; continuing without new screen evidence.");
+              }
+            } catch (error) {
+              if (control.signal.aborted) throw error;
+              captureNotice = "\n\nA new screen capture failed. Do not claim to have seen the current screen.";
+              if (stateRef.current?.activeProjectId === source) setError("The screen check failed; continuing without new screen evidence.");
+            }
+          }
+        }
+        markActivity(id, { preparing: false });
+      }
       if (!tutoringMode && settings.automaticCapture) {
         const available = await invoke<CaptureMonitor[]>("list_capture_monitors").catch(() => { throw new Error("Monitors could not be loaded. Please try again."); });
         control.signal.throwIfAborted();
         if (!available.some(monitor => !settings.disabledMonitorIds.includes(monitor.id))) throw new Error("No enabled monitor is available. Enable a connected monitor in Settings or turn off automatic capture.");
       }
-      const images = await prepareImages(scope, attachments, control.signal);
+      const existing = stateRef.current?.projects.find(project => project.id === id);
+      const historical = existing && latestScreenCapture(existing);
+      const priorEvidence = !prompt.attachments?.length && historical ? [historical] : [];
+      const images = await prepareImages(source, prompt.attachments ?? [], control.signal);
+      if (priorEvidence.length) {
+        try { for (const [key, data] of await prepareImages(source, priorEvidence, control.signal)) images.set(key, data); }
+        catch (error) { if (control.signal.aborted) throw error; }
+      }
       control.signal.throwIfAborted();
-      const user = makeUserItem(prompt.text, attachments);
+      // Include the latest relevant evidence even if it fell out of the model's compacted context.
+      // It is deliberately not eligible for a callout unless supplied by this turn.
+      const evidence = prompt.attachments?.length ? prompt.attachments : priorEvidence.filter(item => images.has(item.id));
+      const historicalNote = !prompt.attachments?.length && evidence.length ? "\n\nThe attachment is an earlier capture, for historical reference only; do not treat it as the current screen." : "";
+      const user = makeUserItem(prompt.text + captureNotice + historicalNote, evidence);
       validateImageBudget(materialize([user], images));
-      submitted = await persistTurn(scope, id, prompt, control.signal);
+      submitted = await persistTurn(source, id, prompt, control.signal, !!check);
       if (!submitted) throw new Error("Your draft could not be submitted to local storage. Please retry before sending.");
       control.signal.throwIfAborted();
-      const history = contextFor(active, options.model);
+      const currentProject = stateRef.current?.projects.find(project => project.id === id) ?? origin;
+      const history = contextFor(currentProject, options.model);
       const ids = usedCaptureIds(history.items);
-      if (ids.size && active) {
-        const previous = [...new Map(active.prompts.flatMap(item => item.attachments ?? []).filter(c => ids.has(c.id) && !images.has(c.id)).map(c => [c.id, c])).values()];
+      if (ids.size && currentProject) {
+        const previous = [...new Map([...currentProject.prompts.flatMap(item => item.attachments ?? []), ...(currentProject.screenChecks ?? [])].filter(c => ids.has(c.id) && !images.has(c.id)).map(c => [c.id, c])).values()];
         try {
-          for (const [key, value] of await prepareImages(active.id, previous, control.signal)) images.set(key, value);
+          for (const [key, value] of await prepareImages(currentProject.id, previous, control.signal)) images.set(key, value);
         } catch (error) {
           if (control.signal.aborted) throw error;
           throw new Error("A screenshot from earlier in this project could not be read. Restore the file or start a new project to continue without it.");
@@ -426,34 +687,53 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         },
       };
       const answer = tutoringMode
-        ? await streamTutoringAnswer(options, history.items, user, images, history.inputTokens, turn, tutoringContext(active?.tutoring),
-          directive => { applyTutoring(active?.tutoring ?? emptyTutoring(), directive, active?.prompts.length ?? 0); })
+        ? await streamTutoringAnswer(options, history.items, user, images, history.inputTokens, turn, tutoringContext(currentProject?.tutoring), undefined,
+          directive => {
+            const progress = currentProject?.tutoring ?? emptyTutoring();
+            const index = Math.max(0, (currentProject?.prompts.length ?? 1) - 1);
+            if (onlyChecking && directive.kind !== "revise") throw new Error("A screen check may only adapt an unfinished plan.");
+            if (directive.kind === "revise" || directive.kind === "pivot") reviseTutoring(progress, { overview: directive.kind === "pivot" ? directive.overview : directive.explanation, steps: directive.steps }, index, !currentProject?.pendingPostDoneCheck);
+            else applyTutoring(progress, directive, index);
+          })
         : await streamAnswer(options, history.items, user, images, history.inputTokens, turn);
       control.signal.throwIfAborted();
       checkpoint();
-      await withTurnStorage(control.signal, async previous => {
+      return await withTurnStorage(control.signal, async previous => {
         const { completed, titlePrompt } = finishTurn(previous, id, answer, options.model);
-        if (completed === previous) return;
-        if (!await flush.commit(completed, true)) throw new Error("TutorPoint could not save the response. Your request can be retried.");
+        if (completed === previous) return false;
+        const next = check?.postDone ? replaceProject(completed, id, project => ({ ...project, pendingPostDoneCheck: false })) : completed;
+        if (!await flush.commit(next, true)) throw new Error("TutorPoint could not save the response. Your request can be retried.");
         if (control.signal.aborted) {
           const interrupted = updateTurn(previous, id, text, { error: stoppedMessage });
           if (!await flush.commit(interrupted, true)) flush.update(interrupted);
           publish(interrupted);
-          return;
+          return false;
         }
-        publish(completed);
+        publish(next);
+        const project = next.projects.find(item => item.id === id);
+        const fresh = answer.callout && prompt.attachments?.find(item => item.id === answer.callout?.captureId);
+        if (answer.callout && fresh && project?.latestScreenCaptureId === fresh.id && next.activeProjectId === id && loadCaptureSettings().visualCallouts) {
+          setCalloutCandidate({ id, capture: fresh, callout: answer.callout, guidance: project.tutoring });
+        }
         if (titlePrompt !== undefined) void requestTitle(id, titlePrompt, loadAiOptions());
+        return true;
       });
     } catch (error) {
       if (submitted) fromRequest(previous => updateTurn(previous, id, text, { error: control.signal.aborted ? stoppedMessage : aiError(error) }));
-      else if (!control.signal.aborted && !flush.isClosing()) setError(aiError(error));
+      else if (!control.signal.aborted && !flush.isClosing() && (stateRef.current?.activeProjectId === source || stateRef.current?.activeProjectId === id)) setError(aiError(error));
+      return false;
     } finally {
       if (timer) clearTimeout(timer);
-      runs.current.delete(id);
-      if (blankRun.current === id) blankRun.current = null;
       partialCheckpoints.current.delete(id);
-      markActivity(id, null);
+      if (!check) {
+        if (runs.current.get(id) === control) runs.current.delete(id);
+        if (blankRun.current === id) blankRun.current = null;
+        markActivity(id, null);
+      }
     }
+  }
+  function checkScreen() {
+    if (scope && active?.tutoring && !composerLocked && !busyRef.current && !committingTurn.current) void runScreenCheck(scope, false);
   }
   async function confirmDelete(projectId: string) {
     const previous = stateRef.current;
@@ -463,12 +743,12 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     runs.current.get(projectId)?.abort();
     titles.current.get(projectId)?.abort();
     try {
-      if (await flush.commit(next)) { stateRef.current = next; setState(next); if (previous.activeProjectId === projectId) setView("prompt"); setDeleting(null); }
+      if (await flush.commit(next)) { stateRef.current = next; setState(next); keepAnalysisRetry(projectId, undefined); if (previous.activeProjectId === projectId) setView("prompt"); setDeleting(null); }
       else setError("Project could not be deleted. Please try again.");
     } finally { setBusyState(false); }
   }
   const entries = [
-    ...(state?.projects ?? []).map(project => ({ id: project.id, name: project.name, time: project.prompts[project.prompts.length - 1].submittedAt, failed: false, project: true })),
+    ...(state?.projects ?? []).map(project => ({ id: project.id, name: project.name, time: ([...project.prompts].reverse().find(prompt => !prompt.screenCheck) ?? project.prompts[0]).submittedAt, failed: false, project: true })),
     ...(state?.pendingFirst ?? []).map(entry => ({ id: entry.id, name: entry.prompt.text.trim() || "Untitled request", time: entry.prompt.submittedAt, failed: entry.status === "failed", project: false })),
   ];
   const listed = entries.filter(project => project.name.toLowerCase().includes(search.toLowerCase())).sort((a, b) => b.time.localeCompare(a.time));
@@ -501,11 +781,15 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       </div>
     </section> : <>
       <h1 className="current-project">{active?.name ?? (pending ? (pending.prompt.text.trim() || "Untitled request") : "What do you need help with?")}</h1>
+      {active?.postDoneCheckInterrupted && <DismissibleError message="The screen check was interrupted when TutorPoint closed. Your progress was saved; continue with the prepared guidance without a new capture." onDismiss={() => update(previous => replaceProject(previous, active.id, project => ({ ...project, postDoneCheckInterrupted: false })))} />}
       <div className={`work-area${hasConversation ? " work-area--conversation" : ""}`} ref={workArea}>
         {hasConversation && <div className="conversation" aria-label="Conversation" tabIndex={0} ref={conversation} onScroll={() => {
           const panel = conversation.current;
           if (panel && latestTurn.current) followConversation.current = panel.scrollTop >= latestTurn.current.offsetTop - 2 && panel.scrollHeight - panel.scrollTop - panel.clientHeight < 48;
-        }}>{prompts.map((prompt, index) => {
+        }}>{!!active?.screenChecks?.length && <details className="tutoring-history">
+          <summary>Screen-check history ({active.screenChecks.length})</summary>
+          <div className="submitted-captures">{[...active.screenChecks].reverse().map((attachment, index) => <button key={attachment.id} aria-label={`View screen check ${active.screenChecks!.length - index}`} onClick={event => openViewer(attachment, active.id, event.currentTarget)}><CaptureImage attachment={attachment} projectId={active.id} onError={imageError} /></button>)}</div>
+        </details>}{prompts.map((prompt, index) => {
           const latest = index === prompts.length - 1;
           const errorKey = `${scope}:${index}:${prompt.submittedAt}`;
           const response = prompt.response;
@@ -516,6 +800,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
           const generating = latest && !!currentActivity && (!response?.text || currentActivity.searching || currentActivity.stopping || currentActivity.preparing);
           return <section className="conversation-turn" key={`${index}:${prompt.submittedAt}`} ref={latest ? latestTurn : undefined}>
             <div className="conversation-prompt"><p>{prompt.text}</p><div className="submitted-captures">{(prompt.attachments ?? []).map((attachment, number) => <button key={attachment.id} aria-label={`View submitted screenshot ${number + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} /></button>)}</div></div>
+            {prompt.redirectedToFreshProject && <small>Kept here as part of the project history, without answering.</small>}
             {generating && <div className="response-progress" role="status"><span className="ai-spinner" aria-hidden="true" /><span>{currentActivity.stopping ? "Stopping response…" : currentActivity.searching ? "Searching the web…" : currentActivity.preparing ? "Preparing guidance…" : "Generating response…"}</span></div>}
             {response && (response.text || response.status === "interrupted") && <article className="conversation-answer" aria-label="TutorPoint response">
               {response.text && <AssistantMarkdown text={historical ? "" : response.text} citations={response.citations} />}
@@ -524,21 +809,32 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
               </div>}
             </article>}
             {historical && <HistoricalTutoringPlan overview={historical.overview} steps={historicalSteps.map(text => ({ text }))} presentedCount={Math.min(historicalSteps.length, historical.completed + 1)} completed={historical.completed === historicalSteps.length} />}
-            {isPlanAnchor && <TutoringGuidance steps={steps.map(text => ({ text }))} viewedIndex={plan.viewed} presentedCount={Math.min(steps.length, plan.completed + 1)} completed={plan.completed === steps.length} doneDisabled={composerLocked || savingStep === scope} onViewStep={index => viewStep(index < plan.viewed ? -1 : 1)} onDone={() => void doneStep()} />}
+            {tutoring?.plans.flatMap(item => item.revisions ?? []).filter(item => item.promptIndex === index).map((item, revision) => <SupersededTutoringGuidance key={revision} overview={item.overview} steps={item.steps.map(text => ({ text }))} />)}
+            {isPlanAnchor && <TutoringGuidance steps={steps.map(text => ({ text }))} viewedIndex={viewedIndex} presentedCount={hidingNextStep ? plan.completed : Math.min(steps.length, plan.completed + 1)} completed={planComplete} doneDisabled={composerLocked || savingStep === scope} onViewStep={viewStep} onDone={() => void doneStep()} />}
           </section>;
         })}</div>}
         {pending?.status === "failed" && <div className="response-failed pending-error"><small>Response did not complete</small>{pending.error && !dismissedErrors.has(`${pending.id}:${pending.prompt.submittedAt}`) && <DismissibleError message={pending.error} onDismiss={() => dismissError(`${pending.id}:${pending.prompt.submittedAt}`)} />}</div>}
+        {active?.pendingPostDoneCheck && !currentActivity && savingStep !== scope && <section className="screen-check-recovery" aria-label="Screen-check recovery">
+          <p role="status">{postDoneRetries[active.id] ? "The checkpoint is saved, but analysis did not finish. Your progress is unchanged." : "Your progress is saved. Continue without the pending check."}</p>
+          {postDoneRetries[active.id] && <button type="button" onClick={() => void runScreenCheck(active.id, true, postDoneRetries[active.id])}>Retry screen analysis</button>}
+          <button type="button" onClick={() => void continueAfterCheck(active.id)}>Continue without analysis</button>
+        </section>}
+        {calloutVisible && <button type="button" className="dismiss-callout" onClick={() => setCalloutCandidate(null)}>Dismiss visual callout</button>}
         <section className="prompt" aria-label="Task prompt">
           <textarea ref={textarea} rows={1} aria-label="Describe your task" placeholder={currentActivity ? "" : "Describe what you'd like to do..."} value={currentActivity ? "" : draft} disabled={!state || composerLocked} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
           <div className="draft-captures">{attachments.map((attachment, index) => <div className="draft-capture" key={attachment.id}><button aria-label={`View screenshot ${index + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} showBoundary={false} /><span>{index + 1}</span></button><button className="round-icon remove-capture" aria-label={`Remove screenshot ${index + 1}`} disabled={composerLocked} onClick={() => void removeAttachment(attachment.id)}><CloseIcon /></button></div>)}</div>
           <div className="composer-actions">
             <button className="select-capture" aria-label="Select screen region" disabled={!state || composerLocked} onClick={() => void selectRegion()}>▧</button>
+            {active?.tutoring && <button type="button" disabled={composerLocked || savingStep === scope} onClick={() => void checkScreen()}>Check screen</button>}
             <button className="round-icon action-icon send" type="button" aria-label={currentActivity ? "Stop response" : "Send task"} disabled={currentActivity ? currentActivity.stopping : !state || composerLocked || !draft.trim()} onClick={() => { if (currentActivity && runId) stopRun(runId); else void send(); }}>{currentActivity ? <StopIcon /> : <ArrowIcon />}</button>
           </div>
         </section>
       </div>
     </>}
     <nav className="footer" aria-label="Projects and settings"><button disabled={!state} onClick={() => { setView("projects"); setMenu(null); }}>▱ &nbsp; Projects</button><button onClick={() => { setView("settings"); void refreshMonitors(); }}>⚙ &nbsp; Settings</button><button disabled={!state} onClick={() => { update(previous => ({ ...previous, activeProjectId: null })); setView("prompt"); setMenu(null); setError(""); }}>＋ &nbsp; New Project</button></nav>
+    {runId && freshChoices[runId] && view === "prompt" && <div className="dialog-backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-label="New project suggestion"><FreshProjectSuggestion reason={freshChoices[runId].reason} hasBlankDraft={hasBlankDraft(freshChoices[runId].blankAtChoice)} onDecision={choice => freshChoices[runId]?.resolve(choice)} /></div></div>}
+    {runId && captureChoices[runId]?.dismissed && <div role="status">Screen check permission is waiting. <button onClick={() => setCaptureChoices(previous => ({ ...previous, [runId]: { ...previous[runId], dismissed: false } }))}>Review permission</button> <button onClick={() => captureChoices[runId]?.resolve("cancel")}>Cancel pending action</button></div>}
+    {runId && captureChoices[runId] && !captureChoices[runId].dismissed && view === "prompt" && <div className="dialog-backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-label="Screen check permission"><h2>Allow a screen check?</h2><p>TutorPoint would like to capture enabled monitors once to help with this request.</p><div><button onClick={() => captureChoices[runId]?.resolve("allow")}>Allow once</button><button onClick={() => captureChoices[runId]?.resolve("decline")}>Continue without capture</button><button onClick={() => setCaptureChoices(previous => ({ ...previous, [runId]: { ...previous[runId], dismissed: true } }))}>Dismiss</button><button onClick={() => captureChoices[runId]?.resolve("cancel")}>Cancel request</button></div></div></div>}
     {viewer && <div className="dialog-backdrop"><div className="capture-viewer" role="dialog" aria-modal="true" aria-label="Screenshot viewer"><button className="round-icon" ref={viewerClose} aria-label="Close screenshot viewer" onClick={closeViewer}><CloseIcon /></button><CaptureImage attachment={viewer.attachment} projectId={viewer.projectId} onError={imageError} /></div></div>}
     {deleteProject && <div className="dialog-backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title"><h2 id="delete-title">Delete {deleteProject.name}?</h2><p>This deletion is permanent.</p><div><button onClick={() => setDeleting(null)}>Cancel</button><button onClick={() => void confirmDelete(deleteProject.id)}>Delete</button></div></div></div>}
   </main>;
