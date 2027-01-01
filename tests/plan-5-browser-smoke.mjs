@@ -49,11 +49,13 @@ try {
           case 'openai_cancel': return;
           case 'openai_start': {
             const title = args.body.instructions?.includes('short, plain-text project title');
+            const preflight = args.body.text?.format?.name === 'screen_decision';
             const inputs = args.body.input ?? [];
             const user = [...inputs].reverse().find(item => item.role === 'user');
             const prompt = user?.content?.find(part => part.type === 'input_text')?.text ?? '';
             let text;
             if (title) text = 'Smoke project';
+            else if (preflight) text = JSON.stringify({ kind: 'continue', explanation: 'No screen check needed.' });
             else if (prompt.includes('Clarify')) text = 'Which **application** are you using?';
             else if (prompt.includes('Build plan')) text = 'TUTORING_DIRECTIVE ' + JSON.stringify({ kind: 'plan', mode: 'new', overview: 'A **small** plan.', steps: ['Open **Settings**.', 'Choose the *blue* option.'] });
             else if (prompt.includes('Another plan')) text = 'TUTORING_DIRECTIVE ' + JSON.stringify({ kind: 'plan', mode: 'new', overview: 'A second plan.', steps: ['Finish the second task.'] });
@@ -66,7 +68,7 @@ try {
             };
             setTimeout(() => {
               emit(args.requestId, 'event', { type: 'response.output_text.delta', delta: text });
-              if (!title && /Background task|Mid-step question/.test(prompt)) window.__finishSmokeAnswer = complete;
+              if (!title && !preflight && /Background task|Mid-step question/.test(prompt)) window.__finishSmokeAnswer = complete;
               else setTimeout(complete, 100);
             }, 30);
             return;
