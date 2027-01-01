@@ -172,7 +172,10 @@ mod native {
         Graphics::{Dwm::DwmFlush, Gdi::*},
         UI::{
             HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
-            WindowsAndMessaging::{GetForegroundWindow, IsWindow, SetForegroundWindow},
+            WindowsAndMessaging::{
+                GetForegroundWindow, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
+                ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE,
+            },
         },
     };
 
@@ -414,6 +417,27 @@ mod native {
         .map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())
     }
+    // Called on the window-owning thread; ShowWindow's return value is the
+    // previous visibility, not a success indicator.
+    fn restore_windows(windows: &[isize]) -> Result<(), String> {
+        let mut failed = false;
+        for &handle in windows {
+            let hwnd = handle as windows_sys::Win32::Foundation::HWND;
+            unsafe {
+                if IsWindow(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    if IsWindowVisible(hwnd) == 0 {
+                        failed = true;
+                    }
+                }
+            }
+        }
+        if failed {
+            Err("Unable to show application window".into())
+        } else {
+            Ok(())
+        }
+    }
     fn run(
         app: tauri::AppHandle,
         disabled: Vec<String>,
@@ -464,31 +488,31 @@ mod native {
             // GDI capture exclusion is not reliable across Windows configurations. Hide
             // visible app windows only for readback, after the picker has been removed.
             let app2 = app.clone();
-            let hidden = on_main(
-                &app,
-                move || -> Result<Vec<tauri::WebviewWindow>, String> {
-                    let mut hidden: Vec<tauri::WebviewWindow> = Vec::new();
-                    for window in app2.webview_windows().into_values() {
-                        match window.is_visible().and_then(|visible| {
-                            if visible {
-                                window.hide().map(|_| true)
-                            } else {
-                                Ok(false)
-                            }
-                        }) {
-                            Ok(true) => hidden.push(window),
-                            Ok(false) => (),
-                            Err(e) => {
-                                for w in hidden {
-                                    let _ = w.show();
-                                }
-                                return Err(e.to_string());
+            let hidden = on_main(&app, move || -> Result<Vec<isize>, String> {
+                let mut hidden = Vec::new();
+                for window in app2.webview_windows().into_values() {
+                    let hwnd = match window.hwnd() {
+                        Ok(hwnd) => hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                        Err(e) => {
+                            restore_windows(&hidden)?;
+                            return Err(e.to_string());
+                        }
+                    };
+                    unsafe {
+                        // Minimized windows have no desktop pixels to suppress; leave their
+                        // state untouched rather than restoring them as normal windows.
+                        if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+                            ShowWindow(hwnd, SW_HIDE);
+                            hidden.push(hwnd as isize);
+                            if IsWindowVisible(hwnd) != 0 {
+                                restore_windows(&hidden)?;
+                                return Err("Unable to hide application window".into());
                             }
                         }
                     }
-                    Ok(hidden)
-                },
-            )??;
+                }
+                Ok(hidden)
+            })??;
             let (pixels, width, height) = with_restoration(
                 || {
                     if unsafe { DwmFlush() } < 0 {
@@ -496,17 +520,7 @@ mod native {
                     }
                     capture(desktop, &enabled)
                 },
-                || {
-                    on_main(&app, move || {
-                        let mut error = None;
-                        for w in hidden {
-                            if let Err(e) = w.show() {
-                                error = Some(e.to_string());
-                            }
-                        }
-                        error.map_or(Ok(()), Err)
-                    })?
-                },
+                || on_main(&app, move || restore_windows(&hidden))?,
             )?;
             drop(foreground);
             let image = encode(pixels, width, height, region)?;
