@@ -105,6 +105,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     catch { setError("AI settings could not be saved."); }
   }
   const [settings, setSettings] = useState<CaptureSettings>(loadCaptureSettings);
+  const captureSettingsRef = useRef(settings);
   const [monitors, setMonitors] = useState<CaptureMonitor[]>([]);
   const [monitorError, setMonitorError] = useState(false);
   const [viewer, setViewer] = useState<{ attachment: CaptureAttachment; projectId: string | null } | null>(null);
@@ -169,7 +170,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   }
   useEffect(() => { void refreshMonitors(); }, []);
   function changeSettings(next: CaptureSettings) {
-    try { saveCaptureSettings(next); setSettings(next); }
+    try { saveCaptureSettings(next); captureSettingsRef.current = next; setSettings(next); }
     catch { setError("Capture settings could not be saved."); }
   }
   const flush = useRef(createCloseFlush<ProjectState>(state => persistence.save(state),
@@ -244,7 +245,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       panel.scrollTop = panel.scrollHeight - panel.clientHeight;
     }
   }, [turnKey, view, savedPrompts]);
-  const composerLocked = !!currentActivity || !!active?.pendingPostDoneCheck || pending?.status === "pending" || active?.prompts[active.prompts.length - 1]?.response?.status === "streaming";
+  const composerLocked = !!currentActivity || (!!scope && savingStep === scope) || !!active?.pendingPostDoneCheck || pending?.status === "pending" || active?.prompts[active.prompts.length - 1]?.response?.status === "streaming";
   const tutoring = active?.tutoring;
   const plan = tutoring?.activePlan == null ? undefined : tutoring.plans[tutoring.activePlan];
   const planAnchor = plan?.groups[plan.groups.length - 1]?.promptIndex;
@@ -442,7 +443,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   }
   async function takeScreen(projectId: string | null, signal: AbortSignal) {
     signal.throwIfAborted();
-    const capture = await invoke<CaptureAttachment | null>("automatic_capture", { projectId, disabledMonitorIds: loadCaptureSettings().disabledMonitorIds });
+    const capture = await invoke<CaptureAttachment | null>("automatic_capture", { projectId, disabledMonitorIds: captureSettingsRef.current.disabledMonitorIds });
     signal.throwIfAborted();
     return capture;
   }
@@ -463,7 +464,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         const decision = await decideScreen({ phase: "post_done", prompt: "The user marked the current step done.", context: tutoringContext(current.tutoring), hasScreenshot: !!latestScreenCapture(current), suppressFreshProject: true }, aiOptions, { signal: control.signal }, requestOpenAi);
         control.signal.throwIfAborted();
         if (decision.kind !== "agent_capture") return;
-        if (!loadCaptureSettings().automaticCapture) {
+        if (!captureSettingsRef.current.automaticCapture) {
           const permission = await askCapturePermission(id, control.signal);
           if (permission !== "allow") {
             errorFor(id, "Continuing without a new screen check; the completed step has not been visually verified.");
@@ -605,7 +606,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         }
         if (decision.kind === "agent_capture" || decision.kind === "user_capture") {
           onlyChecking = decision.kind === "user_capture";
-          const permission = decision.kind === "user_capture" || loadCaptureSettings().automaticCapture ? "allow" : await askCapturePermission(id, control.signal);
+          const permission = decision.kind === "user_capture" || captureSettingsRef.current.automaticCapture ? "allow" : await askCapturePermission(id, control.signal);
           if (permission === "cancel") { control.abort(); control.signal.throwIfAborted(); }
           if (permission === "decline") captureNotice = "\n\nThe user declined a new screen capture. Do not claim to have seen the current screen; explain any inability to verify.";
           else {
@@ -641,7 +642,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         if (!available.some(monitor => !settings.disabledMonitorIds.includes(monitor.id))) throw new Error("No enabled monitor is available. Enable a connected monitor in Settings or turn off automatic capture.");
       }
       const existing = stateRef.current?.projects.find(project => project.id === id);
-      const historical = existing && latestScreenCapture(existing);
+      const historical = tutoringMode && existing && latestScreenCapture(existing);
       const priorEvidence = !prompt.attachments?.length && historical ? [historical] : [];
       const images = await prepareImages(source, prompt.attachments ?? [], control.signal);
       if (priorEvidence.length) {
@@ -712,7 +713,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         publish(next);
         const project = next.projects.find(item => item.id === id);
         const fresh = answer.callout && prompt.attachments?.find(item => item.id === answer.callout?.captureId);
-        if (answer.callout && fresh && project?.latestScreenCaptureId === fresh.id && next.activeProjectId === id && loadCaptureSettings().visualCallouts) {
+        if (answer.callout && fresh && project?.latestScreenCaptureId === fresh.id && next.activeProjectId === id && captureSettingsRef.current.visualCallouts) {
           setCalloutCandidate({ id, capture: fresh, callout: answer.callout, guidance: project.tutoring });
         }
         if (titlePrompt !== undefined) void requestTitle(id, titlePrompt, loadAiOptions());
@@ -819,7 +820,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
           {postDoneRetries[active.id] && <button type="button" onClick={() => void runScreenCheck(active.id, true, postDoneRetries[active.id])}>Retry screen analysis</button>}
           <button type="button" onClick={() => void continueAfterCheck(active.id)}>Continue without analysis</button>
         </section>}
-        {calloutVisible && <button type="button" className="dismiss-callout" onClick={() => setCalloutCandidate(null)}>Dismiss visual callout</button>}
+        {calloutVisible && <button type="button" className="dismiss-callout" onClick={() => { setCalloutCandidate(null); setCalloutVisible(false); }}>Dismiss visual callout</button>}
         <section className="prompt" aria-label="Task prompt">
           <textarea ref={textarea} rows={1} aria-label="Describe your task" placeholder={currentActivity ? "" : "Describe what you'd like to do..."} value={currentActivity ? "" : draft} disabled={!state || composerLocked} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
           <div className="draft-captures">{attachments.map((attachment, index) => <div className="draft-capture" key={attachment.id}><button aria-label={`View screenshot ${index + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} showBoundary={false} /><span>{index + 1}</span></button><button className="round-icon remove-capture" aria-label={`Remove screenshot ${index + 1}`} disabled={composerLocked} onClick={() => void removeAttachment(attachment.id)}><CloseIcon /></button></div>)}</div>
@@ -833,7 +834,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     </>}
     <nav className="footer" aria-label="Projects and settings"><button disabled={!state} onClick={() => { setView("projects"); setMenu(null); }}>▱ &nbsp; Projects</button><button onClick={() => { setView("settings"); void refreshMonitors(); }}>⚙ &nbsp; Settings</button><button disabled={!state} onClick={() => { update(previous => ({ ...previous, activeProjectId: null })); setView("prompt"); setMenu(null); setError(""); }}>＋ &nbsp; New Project</button></nav>
     {runId && freshChoices[runId] && view === "prompt" && <div className="dialog-backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-label="New project suggestion"><FreshProjectSuggestion reason={freshChoices[runId].reason} hasBlankDraft={hasBlankDraft(freshChoices[runId].blankAtChoice)} onDecision={choice => freshChoices[runId]?.resolve(choice)} /></div></div>}
-    {runId && captureChoices[runId]?.dismissed && <div role="status">Screen check permission is waiting. <button onClick={() => setCaptureChoices(previous => ({ ...previous, [runId]: { ...previous[runId], dismissed: false } }))}>Review permission</button> <button onClick={() => captureChoices[runId]?.resolve("cancel")}>Cancel pending action</button></div>}
+    {runId && captureChoices[runId]?.dismissed && view === "prompt" && <div role="status">Screen check permission is waiting. <button onClick={() => setCaptureChoices(previous => ({ ...previous, [runId]: { ...previous[runId], dismissed: false } }))}>Review permission</button> <button onClick={() => captureChoices[runId]?.resolve("cancel")}>Cancel pending action</button></div>}
     {runId && captureChoices[runId] && !captureChoices[runId].dismissed && view === "prompt" && <div className="dialog-backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-label="Screen check permission"><h2>Allow a screen check?</h2><p>TutorPoint would like to capture enabled monitors once to help with this request.</p><div><button onClick={() => captureChoices[runId]?.resolve("allow")}>Allow once</button><button onClick={() => captureChoices[runId]?.resolve("decline")}>Continue without capture</button><button onClick={() => setCaptureChoices(previous => ({ ...previous, [runId]: { ...previous[runId], dismissed: true } }))}>Dismiss</button><button onClick={() => captureChoices[runId]?.resolve("cancel")}>Cancel request</button></div></div></div>}
     {viewer && <div className="dialog-backdrop"><div className="capture-viewer" role="dialog" aria-modal="true" aria-label="Screenshot viewer"><button className="round-icon" ref={viewerClose} aria-label="Close screenshot viewer" onClick={closeViewer}><CloseIcon /></button><CaptureImage attachment={viewer.attachment} projectId={viewer.projectId} onError={imageError} /></div></div>}
     {deleteProject && <div className="dialog-backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title"><h2 id="delete-title">Delete {deleteProject.name}?</h2><p>This deletion is permanent.</p><div><button onClick={() => setDeleting(null)}>Cancel</button><button onClick={() => void confirmDelete(deleteProject.id)}>Delete</button></div></div></div>}
