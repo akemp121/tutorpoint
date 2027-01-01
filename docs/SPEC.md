@@ -93,9 +93,9 @@ TutorPoint is a lightweight, agentic desktop application that helps people learn
 ## Projects and task lifecycle
 
 - TutorPoint organizes ongoing work into **projects**, rather than treating each conversation as a disposable chat. A project is equivalent to a chat or agent session: its context is preserved, and can be automatically compacted when it grows too large.
-- Users can switch between projects, and a project may involve multiple applications. A blank prompt is not yet a project; a project is created when the user sends its first prompt. New Project opens the blank prompt.
+- Users can switch between projects, and a project may involve multiple applications. A blank prompt is not yet a project; the first prompt creates a project when the agent begins streaming a response, even if that response is later interrupted. Users can navigate elsewhere while a response is generating. New Project opens the blank prompt.
 - The Projects list is searchable by title and shows each project's title and the date of its last user prompt, with the latest prompt first. Each item offers rename and delete actions. Duplicate project titles are allowed; renames are trimmed, and an empty name leaves the existing title unchanged.
-- Generate a project title once from its first prompt when AI is available; users may rename it afterward. Until title generation is available, use the lowest available numbered project name, reusing numbers after deletion or rename.
+- Use the first prompt as the initial project title, truncated to one line in the Projects list. Generate a title once after the first agent turn completes; users may rename the project, and a generated title must not overwrite their rename. If title generation fails or is unavailable, retain the prompt-based title.
 - Autosave prompt drafts across project switches and restarts, including one draft for the blank prompt. Sending that draft consumes it; the next New Project screen starts empty. Reopen the last active project on launch, or show the blank prompt when there is none.
 - Project deletion is permanent and requires a short confirmation naming the project. After deleting the active project, show the blank prompt instead of automatically opening another project, restoring any separately preserved blank-screen draft.
 - Notify the user if project data cannot be read or saved.
