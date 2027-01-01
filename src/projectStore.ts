@@ -1,9 +1,29 @@
 import type { CaptureAttachment } from "./capture";
 
+export interface AiCitation { url: string; title: string; startIndex?: number; endIndex?: number }
+export interface AiResponse {
+  status: "streaming" | "complete" | "interrupted";
+  text: string;
+  citations?: AiCitation[];
+  error?: string;
+}
+export interface AiContext {
+  model: string;
+  items: Record<string, unknown>[];
+  inputTokens?: number;
+}
+export interface PendingFirst {
+  id: string;
+  status: "pending" | "failed";
+  prompt: ProjectPrompt;
+  error?: string;
+}
+
 export interface ProjectPrompt {
   text: string;
   submittedAt: string;
   attachments?: CaptureAttachment[];
+  response?: AiResponse;
 }
 
 export interface Project {
@@ -12,6 +32,8 @@ export interface Project {
   prompts: ProjectPrompt[];
   draft: string;
   draftAttachments?: CaptureAttachment[];
+  context?: AiContext;
+  titleState?: "prompt" | "attempted" | "renamed";
   /** Standalone screen checks, in capture order. Agent capture is wired in later. */
   screenChecks?: CaptureAttachment[];
 }
@@ -21,6 +43,7 @@ export interface ProjectState {
   activeProjectId: string | null;
   blankDraft: string;
   blankDraftAttachments?: CaptureAttachment[];
+  pendingFirst?: PendingFirst[];
 }
 
 /** Storage operations may be asynchronous, as with the native application-data backend. */
@@ -44,6 +67,38 @@ function validAttachments(attachments: CaptureAttachment[] | undefined): boolean
   }));
 }
 
+function validPrompt(prompt: ProjectPrompt): boolean {
+  if (!prompt || typeof prompt.text !== "string" || !validAttachments(prompt.attachments) ||
+      typeof prompt.submittedAt !== "string" || !Number.isFinite(Date.parse(prompt.submittedAt))) return false;
+  const response = prompt.response;
+  return response === undefined || (!!response && ["streaming", "complete", "interrupted"].includes(response.status) &&
+    typeof response.text === "string" && (response.error === undefined || typeof response.error === "string") &&
+    (response.citations === undefined || (Array.isArray(response.citations) && response.citations.every(c => c &&
+      typeof c.url === "string" && typeof c.title === "string" &&
+      [c.startIndex, c.endIndex].every(index => index === undefined || (Number.isSafeInteger(index) && index >= 0))))));
+}
+
+/** A desktop restart never incurs an automatic replay or discards a recoverable draft. */
+export function recoverInterrupted(state: ProjectState): ProjectState {
+  const error = "TutorPoint closed before the response finished. You can edit and send again.";
+  let changed = false;
+  const projects = state.projects.map(project => {
+    const prompt = project.prompts[project.prompts.length - 1];
+    const response = prompt?.response;
+    if (!prompt || response?.status !== "streaming") return project;
+    changed = true;
+    return { ...project, draft: prompt.text, draftAttachments: prompt.attachments ?? [], prompts: [
+      ...project.prompts.slice(0, -1), { ...prompt, response: { ...response, status: "interrupted" as const, error } },
+    ] };
+  });
+  const pendingFirst = state.pendingFirst?.map(entry => {
+    if (entry.status !== "pending") return entry;
+    changed = true;
+    return { ...entry, status: "failed" as const, error };
+  });
+  return changed ? { ...state, projects, pendingFirst } : state;
+}
+
 function parseState(raw: string): ProjectState {
   const value: unknown = JSON.parse(raw);
   if (!value || typeof value !== "object") throw new Error("Invalid project data");
@@ -57,12 +112,24 @@ function parseState(raw: string): ProjectState {
     if (!project || typeof project.id !== "string" || !project.id || ids.has(project.id) ||
         typeof project.name !== "string" || typeof project.draft !== "string" ||
         !validAttachments(project.draftAttachments) || !validAttachments(project.screenChecks) ||
-        !Array.isArray(project.prompts) || project.prompts.length === 0 ||
-        !project.prompts.every((prompt) => prompt && typeof prompt.text === "string" && validAttachments(prompt.attachments) &&
-          typeof prompt.submittedAt === "string" && Number.isFinite(Date.parse(prompt.submittedAt)))) {
+        !Array.isArray(project.prompts) || project.prompts.length === 0 || !project.prompts.every(validPrompt) ||
+        project.prompts.slice(0, -1).some(prompt => prompt.response?.status === "streaming") ||
+        (project.titleState !== undefined && !["prompt", "attempted", "renamed"].includes(project.titleState)) ||
+        (project.context !== undefined && (!project.context || typeof project.context.model !== "string" ||
+          !Array.isArray(project.context.items) || !project.context.items.every(item => !!item && typeof item === "object" && !Array.isArray(item)) ||
+          (project.context.inputTokens !== undefined && (!Number.isSafeInteger(project.context.inputTokens) || project.context.inputTokens < 0))))) {
       throw new Error("Invalid project data");
     }
     ids.add(project.id);
+  }
+  if (state.pendingFirst !== undefined) {
+    if (!Array.isArray(state.pendingFirst)) throw new Error("Invalid pending requests");
+    for (const entry of state.pendingFirst) {
+      if (!entry || typeof entry.id !== "string" || !entry.id || ids.has(entry.id) ||
+          !["pending", "failed"].includes(entry.status) || !validPrompt(entry.prompt) || entry.prompt.response ||
+          (entry.error !== undefined && typeof entry.error !== "string")) throw new Error("Invalid pending request");
+      ids.add(entry.id);
+    }
   }
   if (state.activeProjectId !== null && !ids.has(state.activeProjectId)) throw new Error("Invalid active project");
   return state;

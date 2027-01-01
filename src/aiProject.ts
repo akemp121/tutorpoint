@@ -1,0 +1,74 @@
+import { makeUserItem, type Answer, type ContextItem } from "./aiConversation";
+import type { Project, ProjectPrompt, ProjectState } from "./projectStore";
+
+export function replaceProject(state: ProjectState, id: string, change: (project: Project) => Project): ProjectState {
+  if (!state.projects.some(project => project.id === id)) return state;
+  return { ...state, projects: state.projects.map(project => project.id === id ? change(project) : project) };
+}
+
+export function setComposer(state: ProjectState, id: string | null, change: (prompt: ProjectPrompt) => ProjectPrompt): ProjectState {
+  if (id === null) {
+    const prompt = change({ text: state.blankDraft, attachments: state.blankDraftAttachments, submittedAt: "" });
+    return { ...state, blankDraft: prompt.text, blankDraftAttachments: prompt.attachments };
+  }
+  const pending = state.pendingFirst?.find(entry => entry.id === id);
+  if (pending) {
+    if (pending.status !== "failed") return state;
+    return { ...state, pendingFirst: state.pendingFirst?.map(entry => entry.id === id ? { ...entry, prompt: change(entry.prompt) } : entry) };
+  }
+  return replaceProject(state, id, project => {
+    if (project.prompts[project.prompts.length - 1]?.response?.status === "streaming") return project;
+    const prompt = change({ text: project.draft, attachments: project.draftAttachments, submittedAt: "" });
+    return { ...project, draft: prompt.text, draftAttachments: prompt.attachments };
+  });
+}
+
+export function beginTurn(state: ProjectState, sourceId: string | null, id: string, prompt: ProjectPrompt): ProjectState {
+  if (state.projects.some(project => project.id === id)) return replaceProject(state, id, project => ({ ...project,
+    draft: "", draftAttachments: [], prompts: [...project.prompts, { ...prompt, response: { status: "streaming", text: "" } }],
+  }));
+  return { ...state, activeProjectId: state.activeProjectId === sourceId ? id : state.activeProjectId,
+    ...(sourceId === null ? { blankDraft: "", blankDraftAttachments: [] } : {}),
+    pendingFirst: [...(state.pendingFirst ?? []).filter(entry => entry.id !== id), { id, prompt, status: "pending" }],
+  };
+}
+
+export function updateTurn(state: ProjectState, id: string, text: string, outcome?: { answer: Answer; model: string } | { error: string }): ProjectState {
+  const entry = state.pendingFirst?.find(item => item.id === id && item.status === "pending");
+  if (entry) {
+    if (outcome && "error" in outcome) {
+      return { ...state, pendingFirst: state.pendingFirst?.map(item => item.id === id ? { ...item, status: "failed", error: outcome.error } : item) };
+    }
+    if (!text) return state;
+    return { ...state, pendingFirst: state.pendingFirst?.filter(item => item.id !== id), projects: [...state.projects, {
+      id, name: entry.prompt.text.trim(), titleState: "prompt", prompts: [{ ...entry.prompt, response: {
+        status: "streaming", text,
+      } }], draft: "", draftAttachments: [],
+    }] };
+  }
+  return replaceProject(state, id, project => {
+    const prompt = project.prompts[project.prompts.length - 1];
+    if (prompt.response?.status !== "streaming") return project;
+    if (!outcome && prompt.response.text === text) return project;
+    const response = !outcome ? { status: "streaming" as const, text } : "answer" in outcome ? {
+      status: "complete" as const, text: outcome.answer.text, citations: outcome.answer.citations,
+    } : { status: "interrupted" as const, text, error: outcome.error };
+    return { ...project,
+      ...(outcome && "answer" in outcome ? { context: { model: outcome.model, items: outcome.answer.context, inputTokens: outcome.answer.inputTokens } } : {}),
+      ...(response.status === "interrupted" ? { draft: prompt.text, draftAttachments: prompt.attachments } : {}),
+      prompts: [...project.prompts.slice(0, -1), { ...prompt, response }],
+    };
+  });
+}
+
+export function contextFor(project: Project | undefined, model: string): { items: ContextItem[]; inputTokens?: number } {
+  const saved = project?.context;
+  if (saved && (saved.model === model || saved.items.some(item => item.type === "compaction"))) return saved;
+  const items: ContextItem[] = [];
+  for (const prompt of project?.prompts ?? []) {
+    if (prompt.response && prompt.response.status !== "complete") continue;
+    items.push(makeUserItem(prompt.text, prompt.attachments ?? []));
+    if (prompt.response?.text) items.push({ role: "assistant", content: prompt.response.text });
+  }
+  return { items };
+}
