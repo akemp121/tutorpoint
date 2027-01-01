@@ -102,9 +102,9 @@ TutorPoint is a lightweight, agentic desktop application that helps people learn
 - When the user is working in the same application, they should generally stay in the same project even when moving to a different item or task (for example, editing another image in Photoshop).
 - If TutorPoint detects that the user has moved to something completely different, it should ask whether they want to start a new project with fresh context. If not, it should continue helping in the current project.
 - Initially, the regular agent decides whether a context shift warrants suggesting a new project. A specialized decision model (for example, a JEV-style approach) may be considered later, but is not an initial requirement.
-- After the user's overall task is complete, TutorPoint should ask whether they need more help with it.
-- If they do, they can add a request in the context of what they have already worked through.
-- If they do not, TutorPoint returns to a blank prompt within the same project. The previous task's instructions are no longer the active guidance, while the project itself remains available.
+- After the user marks the final step done, TutorPoint shows a completed state with a checkmark and leaves the prompt input available in the same project. No additional confirmation or response is required.
+- The user may add a request in the context of what they have already worked through. TutorPoint can answer directly or generate additional steps as appropriate.
+- Reviewing earlier guidance does not change completion status. If additional steps are added, the task becomes incomplete until those steps are finished; previous guidance and project history remain available.
 
 ## MVP success criteria
 
