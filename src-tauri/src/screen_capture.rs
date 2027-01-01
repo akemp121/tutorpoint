@@ -145,6 +145,16 @@ fn copy_monitor_pixels(
     }
 }
 
+// Always restore suppressed windows, including when pixel acquisition fails.
+fn with_restoration<T>(
+    acquire: impl FnOnce() -> Result<T, String>,
+    restore: impl FnOnce() -> Result<(), String>,
+) -> Result<T, String> {
+    let result = acquire();
+    restore().map_err(|e| format!("Unable to restore application windows: {e}"))?;
+    result
+}
+
 #[cfg(windows)]
 mod native {
     use super::*;
@@ -160,7 +170,10 @@ mod native {
     use windows_sys::Win32::{
         Foundation::{LPARAM, RECT},
         Graphics::{Dwm::DwmFlush, Gdi::*},
-        UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+        UI::{
+            HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+            WindowsAndMessaging::{GetForegroundWindow, IsWindow, SetForegroundWindow},
+        },
     };
 
     static CAPTURING: AtomicBool = AtomicBool::new(false);
@@ -241,6 +254,22 @@ mod native {
         Ok(monitors()?.into_iter().map(|m| m.info).collect())
     }
 
+    struct ForegroundGuard(windows_sys::Win32::Foundation::HWND);
+    impl ForegroundGuard {
+        fn restore(&self) {
+            unsafe {
+                if !self.0.is_null() && IsWindow(self.0) != 0 {
+                    SetForegroundWindow(self.0);
+                }
+            }
+        }
+    }
+    impl Drop for ForegroundGuard {
+        fn drop(&mut self) {
+            self.restore();
+        }
+    }
+
     struct DpiGuard(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
     impl DpiGuard {
         fn new() -> Result<Self, String> {
@@ -264,8 +293,7 @@ mod native {
     fn capture(
         bounds: DesktopRect,
         enabled: &[DesktopRect],
-        region: Option<CaptureRegion>,
-    ) -> Result<CapturedScreen, String> {
+    ) -> Result<(Vec<u8>, u32, u32), String> {
         let width = bounds
             .right
             .checked_sub(bounds.left)
@@ -350,6 +378,14 @@ mod native {
             ReleaseDC(null_mut(), dc);
             result?;
         }
+        Ok((pixels, width, height))
+    }
+    fn encode(
+        pixels: Vec<u8>,
+        width: u32,
+        height: u32,
+        region: Option<CaptureRegion>,
+    ) -> Result<CapturedScreen, String> {
         let mut png = Vec::new();
         {
             let mut encoder = png::Encoder::new(&mut png, width, height);
@@ -388,32 +424,7 @@ mod native {
             .map_err(|_| "A capture is already in progress")?;
         let _guard = Guard;
         let _dpi = DpiGuard::new()?;
-        let app2 = app.clone();
-        let hidden = on_main(
-            &app,
-            move || -> Result<Vec<tauri::WebviewWindow>, String> {
-                let mut hidden: Vec<tauri::WebviewWindow> = Vec::new();
-                for window in app2.webview_windows().into_values() {
-                    match window.is_visible().and_then(|visible| {
-                        if visible {
-                            window.hide().map(|_| true)
-                        } else {
-                            Ok(false)
-                        }
-                    }) {
-                        Ok(true) => hidden.push(window),
-                        Ok(false) => (),
-                        Err(e) => {
-                            for w in hidden {
-                                let _ = w.show();
-                            }
-                            return Err(e.to_string());
-                        }
-                    }
-                }
-                Ok(hidden)
-            },
-        )??;
+        let foreground = ForegroundGuard(unsafe { GetForegroundWindow() });
         let result = (|| {
             let displays: Vec<_> = monitors()?
                 .iter()
@@ -429,6 +440,7 @@ mod native {
                 let Some(selection) = selector::select(desktop)? else {
                     return Ok(None);
                 };
+                foreground.restore();
                 let Some(region) =
                     selection_region(selection, desktop, &enabled, &displays, &disabled)?
                 else {
@@ -436,9 +448,6 @@ mod native {
                 };
                 Some(region)
             };
-            if unsafe { DwmFlush() } < 0 {
-                return Err("Could not synchronize windows before capture".into());
-            }
             let topology_unchanged = || -> Result<bool, String> {
                 let current = monitors()?;
                 Ok(displays.len() == current.len()
@@ -452,7 +461,55 @@ mod native {
             if !topology_unchanged()? {
                 return Ok(None);
             }
-            let image = capture(desktop, &enabled, region)?;
+            // GDI capture exclusion is not reliable across Windows configurations. Hide
+            // visible app windows only for readback, after the picker has been removed.
+            let app2 = app.clone();
+            let hidden = on_main(
+                &app,
+                move || -> Result<Vec<tauri::WebviewWindow>, String> {
+                    let mut hidden: Vec<tauri::WebviewWindow> = Vec::new();
+                    for window in app2.webview_windows().into_values() {
+                        match window.is_visible().and_then(|visible| {
+                            if visible {
+                                window.hide().map(|_| true)
+                            } else {
+                                Ok(false)
+                            }
+                        }) {
+                            Ok(true) => hidden.push(window),
+                            Ok(false) => (),
+                            Err(e) => {
+                                for w in hidden {
+                                    let _ = w.show();
+                                }
+                                return Err(e.to_string());
+                            }
+                        }
+                    }
+                    Ok(hidden)
+                },
+            )??;
+            let (pixels, width, height) = with_restoration(
+                || {
+                    if unsafe { DwmFlush() } < 0 {
+                        return Err("Could not synchronize windows before capture".into());
+                    }
+                    capture(desktop, &enabled)
+                },
+                || {
+                    on_main(&app, move || {
+                        let mut error = None;
+                        for w in hidden {
+                            if let Err(e) = w.show() {
+                                error = Some(e.to_string());
+                            }
+                        }
+                        error.map_or(Ok(()), Err)
+                    })?
+                },
+            )?;
+            drop(foreground);
+            let image = encode(pixels, width, height, region)?;
             if !topology_unchanged()? {
                 return Ok(None);
             }
@@ -461,19 +518,7 @@ mod native {
             }
             Ok(Some(image))
         })();
-        let restored = on_main(&app, move || {
-            let mut error = None;
-            for w in hidden {
-                if let Err(e) = w.show() {
-                    error = Some(e.to_string());
-                }
-            }
-            error
-        });
-        match restored {
-            Ok(None) => result,
-            Ok(Some(e)) | Err(e) => Err(format!("Unable to restore application windows: {e}")),
-        }
+        result
     }
     pub async fn select(
         app: tauri::AppHandle,
@@ -539,6 +584,30 @@ mod tests {
             right,
             bottom,
         }
+    }
+
+    #[test]
+    fn restoration_runs_after_success_and_failure() {
+        use std::cell::Cell;
+        for fail in [false, true] {
+            let restored = Cell::new(false);
+            let result = with_restoration(
+                || {
+                    if fail {
+                        Err("readback failed".into())
+                    } else {
+                        Ok(42)
+                    }
+                },
+                || {
+                    restored.set(true);
+                    Ok(())
+                },
+            );
+            assert!(restored.get());
+            assert_eq!(result.is_err(), fail);
+        }
+        assert!(with_restoration(|| Ok(()), || Err("restore failed".into())).is_err());
     }
 
     #[test]
