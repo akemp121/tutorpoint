@@ -32,9 +32,15 @@ test('durable tutoring progress, navigation and safe classification corrections'
     const before = JSON.stringify(state);
     assert.throws(() => applyTutoring(state, plan('append', 'bad', ['']), 4));
     assert.equal(JSON.stringify(state), before);
-    let unfinished = applyTutoring(emptyTutoring(), plan('new', 'A', ['a', 'b']), 0);
-    unfinished = applyTutoring(unfinished, plan('append', 'B', ['c']), 1);
-    assert.throws(() => applyTutoring(unfinished, { kind: 'correct', mode: 'new' }, 2), /active/);
+    const unfinished = applyTutoring(emptyTutoring(), plan('new', 'A', ['a', 'b']), 0);
+    assert.throws(() => applyTutoring(unfinished, plan('append', 'B', ['c']), 1), /active/);
+    let oneStep = completeTutoringStep(applyTutoring(emptyTutoring(), plan('new', 'A', ['a']), 0));
+    assert.equal(oneStep.plans[0].viewed, 1, 'completion is a separate view');
+    oneStep = navigateTutoring(oneStep, -1);
+    assert.equal(oneStep.plans[0].viewed, 0);
+    assert.equal(oneStep.plans[0].completed, 1, 'review does not reopen the plan');
+    oneStep = navigateTutoring(oneStep, 1);
+    assert.equal(oneStep.plans[0].viewed, 1);
   } finally { await server.close(); }
 });
 

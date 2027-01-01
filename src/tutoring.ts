@@ -30,7 +30,7 @@ export function validTutoring(value: unknown, promptCount = Number.MAX_SAFE_INTE
     }
     if (plan.overview !== plan.groups[0].overview || plan.groups[0].promptIndex <= previousPlanStart ||
         !Number.isSafeInteger(plan.completed) || plan.completed < 0 || plan.completed > count ||
-        !Number.isSafeInteger(plan.viewed) || plan.viewed < 0 || plan.viewed >= count || plan.viewed > plan.completed ||
+        !Number.isSafeInteger(plan.viewed) || plan.viewed < 0 || plan.viewed > plan.completed ||
         (index < state.plans.length - 1 && plan.completed !== count)) return false;
     previousPlanStart = plan.groups[0].promptIndex;
   }
@@ -59,8 +59,9 @@ export function applyTutoring(state: TutoringState, directive: TutoringDirective
     } else {
       if (!active) throw new Error("No plan to append to");
       const oldCount = tutoringSteps(active).length;
+      if (active.completed !== oldCount) throw new Error("Cannot append to an active plan");
       active.groups.push(group);
-      if (active.completed === oldCount) active.viewed = oldCount;
+      active.viewed = oldCount;
     }
   } else if (directive.kind === "correct") {
     if (!active || !latest) throw new Error("No plan group to correct");
@@ -72,7 +73,7 @@ export function applyTutoring(state: TutoringState, directive: TutoringDirective
       const completed = active.completed - prefix;
       const viewed = Math.max(0, active.viewed - prefix);
       active.completed = prefix;
-      active.viewed = Math.min(active.viewed, prefix - 1);
+      active.viewed = Math.min(active.viewed, prefix);
       next.plans.push({ overview: latest.overview, groups: [latest], completed, viewed });
       next.activePlan = next.plans.length - 1;
     } else {
@@ -94,7 +95,7 @@ export function navigateTutoring(state: TutoringState, delta: -1 | 1): TutoringS
   const next = checked(state);
   if (delta !== -1 && delta !== 1) throw new Error("Invalid navigation");
   const plan = next.activePlan === null ? undefined : next.plans[next.activePlan];
-  if (plan) plan.viewed = Math.max(0, Math.min(plan.viewed + delta, plan.completed, tutoringSteps(plan).length - 1));
+  if (plan) plan.viewed = Math.max(0, Math.min(plan.viewed + delta, plan.completed));
   return next;
 }
 
@@ -103,6 +104,25 @@ export function completeTutoringStep(state: TutoringState): TutoringState {
   const plan = next.activePlan === null ? undefined : next.plans[next.activePlan];
   if (!plan || plan.completed === tutoringSteps(plan).length || plan.viewed !== plan.completed) throw new Error("No current step to complete");
   plan.completed++;
-  if (plan.completed < tutoringSteps(plan).length) plan.viewed = plan.completed;
+  plan.viewed = plan.completed;
   return next;
+}
+
+export function tutoringContext(state?: TutoringState): string {
+  const plan = state?.activePlan == null ? undefined : state.plans[state.activePlan];
+  if (!plan) return 'No existing tutoring plan.';
+  const steps = tutoringSteps(plan);
+  const group = plan.groups[plan.groups.length - 1];
+  return JSON.stringify({
+    status: plan.completed === steps.length ? 'completed' : 'active',
+    planCount: state?.plans.length,
+    latestGroupIsAppend: plan.groups.length > 1,
+    finishedSteps: plan.completed,
+    totalSteps: steps.length,
+    viewedStep: plan.viewed < steps.length ? plan.viewed + 1 : null,
+    overview: plan.overview.slice(0, 2000),
+    latestGroupOverview: group.overview.slice(0, 2000),
+    viewedInstruction: steps[plan.viewed]?.slice(0, 3000),
+    currentInstruction: steps[plan.completed]?.slice(0, 3000),
+  });
 }

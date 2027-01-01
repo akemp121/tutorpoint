@@ -15,19 +15,20 @@ type TutoringGuidanceProps = {
 
 export function TutoringGuidance({ steps, viewedIndex, presentedCount, completed, doneDisabled = false, onViewStep, onDone }: TutoringGuidanceProps) {
   const visibleCount = Math.max(0, Math.min(steps.length, presentedCount));
-  if (viewedIndex < 0 || viewedIndex >= visibleCount || !steps[viewedIndex]) return null;
+  const atCompletion = completed && visibleCount > 0 && viewedIndex === steps.length;
+  if (!atCompletion && (viewedIndex < 0 || viewedIndex >= visibleCount || !steps[viewedIndex])) return null;
 
   return <section className="tutoring-guidance" aria-label="Current guidance">
-    {completed && <p className="tutoring-completed"><span aria-hidden="true">✓</span> Task completed</p>}
     <div className="tutoring-step-heading">
-      <strong>Step {viewedIndex + 1} of {steps.length}</strong>
-      <div className="tutoring-navigation" aria-label="Step navigation">
+      <div aria-live="polite">{completed && <p className="tutoring-completed"><span aria-hidden="true">✓</span> Task completed</p>}
+      {!atCompletion && <strong>Step {viewedIndex + 1} of {steps.length}</strong>}</div>
+      <div className="tutoring-navigation" role="group" aria-label="Step navigation">
         <button type="button" aria-label="Previous step" disabled={viewedIndex === 0} onClick={() => onViewStep(viewedIndex - 1)}>←</button>
-        <button type="button" aria-label="Next presented step" disabled={viewedIndex >= visibleCount - 1} onClick={() => onViewStep(viewedIndex + 1)}>→</button>
+        <button type="button" aria-label={completed && viewedIndex === steps.length - 1 ? "Return to completion" : "Next presented step"} disabled={viewedIndex >= (completed ? steps.length : visibleCount - 1)} onClick={() => onViewStep(viewedIndex + 1)}>→</button>
       </div>
     </div>
-    <AssistantMarkdown text={steps[viewedIndex].text} />
-    <button type="button" className="tutoring-done" disabled={completed || doneDisabled || viewedIndex !== visibleCount - 1} onClick={onDone}>Done</button>
+    {!atCompletion && <><AssistantMarkdown text={steps[viewedIndex].text} />
+    <button type="button" className="tutoring-done" disabled={completed || doneDisabled || viewedIndex !== visibleCount - 1} onClick={onDone}>Done</button></>}
   </section>;
 }
 

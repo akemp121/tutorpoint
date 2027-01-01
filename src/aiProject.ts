@@ -1,5 +1,6 @@
 import { makeUserItem, type Answer, type ContextItem } from "./aiConversation";
 import type { Project, ProjectPrompt, ProjectState } from "./projectStore";
+import { applyTutoring, emptyTutoring } from "./tutoring";
 
 export function replaceProject(state: ProjectState, id: string, change: (project: Project) => Project): ProjectState {
   if (!state.projects.some(project => project.id === id)) return state;
@@ -33,15 +34,15 @@ export function beginTurn(state: ProjectState, sourceId: string | null, id: stri
   };
 }
 
-export function updateTurn(state: ProjectState, id: string, text: string, outcome?: { answer: Answer; model: string } | { error: string }): ProjectState {
+export function updateTurn(state: ProjectState, id: string, text: string, outcome?: { answer: Answer; model: string } | { error: string }, outputStarted = false): ProjectState {
   const entry = state.pendingFirst?.find(item => item.id === id && item.status === "pending");
   if (entry) {
     if (outcome && "error" in outcome) {
       return { ...state, pendingFirst: state.pendingFirst?.map(item => item.id === id ? { ...item, status: "failed", error: outcome.error } : item) };
     }
-    if (!text) return state;
+    if (!text && !outputStarted) return state;
     return { ...state, pendingFirst: state.pendingFirst?.filter(item => item.id !== id), projects: [...state.projects, {
-      id, name: entry.prompt.text.trim(), titleState: "prompt", prompts: [{ ...entry.prompt, response: {
+      id, name: entry.prompt.text.trim(), titleState: "prompt", tutoring: emptyTutoring(), prompts: [{ ...entry.prompt, response: {
         status: "streaming", text,
       } }], draft: "", draftAttachments: [],
     }] };
@@ -50,10 +51,23 @@ export function updateTurn(state: ProjectState, id: string, text: string, outcom
     const prompt = project.prompts[project.prompts.length - 1];
     if (prompt.response?.status !== "streaming") return project;
     if (!outcome && prompt.response.text === text) return project;
+    const directive = outcome && "answer" in outcome ? outcome.answer.tutoring : undefined;
+    let tutoring = project.tutoring;
+    let correctionMessage = "";
+    if (directive && tutoring) {
+      try {
+        tutoring = applyTutoring(tutoring, directive, project.prompts.length - 1);
+        if (directive.kind === "correct") correctionMessage = "Updated how the steps are grouped. Your progress is unchanged.";
+      } catch (error) {
+        if (directive.kind !== "correct") throw error;
+        correctionMessage = "I can’t regroup those steps without risking your progress. The existing plans are unchanged.";
+      }
+    }
     const response = !outcome ? { status: "streaming" as const, text } : "answer" in outcome ? {
-      status: "complete" as const, text: outcome.answer.text, citations: outcome.answer.citations,
+      status: "complete" as const, text: [correctionMessage, outcome.answer.text].filter(Boolean).join("\n\n"), citations: outcome.answer.citations,
     } : { status: "interrupted" as const, text, error: outcome.error };
     return { ...project,
+      ...(tutoring !== project.tutoring ? { tutoring } : {}),
       ...(outcome && "answer" in outcome ? { context: { model: outcome.model, items: outcome.answer.context, inputTokens: outcome.answer.inputTokens } } : {}),
       ...(response.status === "interrupted" ? { draft: prompt.text, draftAttachments: prompt.attachments } : {}),
       prompts: [...project.prompts.slice(0, -1), { ...prompt, response }],

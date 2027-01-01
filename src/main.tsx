@@ -14,8 +14,10 @@ import { AssistantMarkdown } from "./AssistantMarkdown";
 import { DismissibleError } from "./DismissibleError";
 import { OpenAiSettings } from "./OpenAiSettings";
 import { loadAiOptions, saveAiOptions } from "./openAiPreferences";
-import { aiError, generateTitle, makeUserItem, materialize, prepareImages, streamAnswer, usedCaptureIds, validateImageBudget, type AiOptions } from "./aiConversation";
+import { aiError, generateTitle, makeUserItem, materialize, prepareImages, streamAnswer, streamTutoringAnswer, usedCaptureIds, validateImageBudget, type AiOptions, type Answer, type TurnControl } from "./aiConversation";
 import { beginTurn, contextFor, replaceProject, setComposer, updateTurn } from "./aiProject";
+import { applyTutoring, completeTutoringStep, emptyTutoring, navigateTutoring, tutoringContext, tutoringSteps } from "./tutoring";
+import { HistoricalTutoringPlan, TutoringGuidance } from "./TutoringGuidance";
 
 export interface ProjectPersistence {
   load(): Promise<ProjectState>;
@@ -45,7 +47,7 @@ function StopIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>;
 }
 
-type Activity = { searching: boolean; stopping: boolean; preview?: ProjectPrompt };
+type Activity = { searching: boolean; stopping: boolean; preparing?: boolean; preview?: ProjectPrompt };
 const noPrompts: ProjectPrompt[] = [];
 const stoppedMessage = "Response stopped.";
 const missingKeyMessage = "Add your OpenAI API key in Settings before sending. Your draft is unchanged.";
@@ -73,6 +75,8 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const partialCheckpoints = useRef(new Map<string, () => void>());
   const conversation = useRef<HTMLDivElement | null>(null);
   const latestTurn = useRef<HTMLElement | null>(null);
+  const guidancePanel = useRef<HTMLDivElement | null>(null);
+  const [savingStep, setSavingStep] = useState<string | null>(null);
   const followConversation = useRef(true);
   const anchoredTurn = useRef("");
   const workArea = useRef<HTMLDivElement | null>(null);
@@ -226,6 +230,33 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     }
   }, [turnKey, view, savedPrompts]);
   const composerLocked = !!currentActivity || pending?.status === "pending" || active?.prompts[active.prompts.length - 1]?.response?.status === "streaming";
+  const tutoring = active?.tutoring;
+  const plan = tutoring?.activePlan == null ? undefined : tutoring.plans[tutoring.activePlan];
+  const planAnchor = plan?.groups[plan.groups.length - 1]?.promptIndex;
+  function viewStep(delta: -1 | 1) {
+    if (!scope || savingStep === scope) return;
+    update(previous => replaceProject(previous, scope, project => project.tutoring ? {
+      ...project, tutoring: navigateTutoring(project.tutoring, delta),
+    } : project));
+  }
+  async function doneStep() {
+    if (!scope || !plan || !tutoring || busyRef.current || committingTurn.current || runs.current.has(scope) || flush.isClosing()) return;
+    if (plan.viewed !== plan.completed || plan.completed >= tutoringSteps(plan).length) return;
+    setSavingStep(scope);
+    try {
+      await withTurnStorage(new AbortController().signal, async previous => {
+        const current = previous.projects.find(project => project.id === scope);
+        if (current?.tutoring !== tutoring || previous.activeProjectId !== scope) return;
+        const next = replaceProject(previous, scope, project => ({ ...project, tutoring: completeTutoringStep(tutoring) }));
+        if (await flush.commit(next, true)) {
+          publish(next);
+          setError(message => message.startsWith("Step progress could not be saved.") ? "" : message);
+        } else setError("Step progress could not be saved. Press Done to try again.");
+      });
+    } catch {
+      setError("Step progress could not be saved. Press Done to try again.");
+    } finally { setSavingStep(null); }
+  }
   const draft = active ? active.draft : pending ? pending.prompt.text : state?.blankDraft ?? "";
   function setDraft(value: string) {
     if (!composerLocked) update(previous => setComposer(previous, scope, prompt => ({ ...prompt, text: value })));
@@ -282,7 +313,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     } catch { /* A title is optional. The prompt title remains. */ }
     finally { titles.current.delete(id); }
   }
-  async function persistTurn(source: string | null, id: string, prompt: ProjectPrompt, signal: AbortSignal) {
+  async function withTurnStorage<T>(signal: AbortSignal, operation: (previous: ProjectState) => Promise<T>): Promise<T> {
     while (busyRef.current || committingTurn.current) {
       signal.throwIfAborted();
       await new Promise<void>(resolve => {
@@ -297,23 +328,34 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     }
     signal.throwIfAborted();
     const previous = stateRef.current;
-    if (!previous || flush.isClosing()) return false;
+    if (!previous || flush.isClosing()) throw new Error("Project storage is unavailable. Please try again.");
     committingTurn.current = true;
-    try {
+    try { return await operation(previous); }
+    finally { committingTurn.current = false; releaseStorage(); }
+  }
+  function publish(next: ProjectState) {
+    stateRef.current = next;
+    setState(next);
+  }
+  async function persistTurn(source: string | null, id: string, prompt: ProjectPrompt, signal: AbortSignal) {
+    return withTurnStorage(signal, async previous => {
       const next = beginTurn(previous, source, id, prompt);
       if (!await flush.commit(next)) return false;
       if (blankRun.current === id) blankRun.current = null;
-      stateRef.current = next;
-      setState(next);
+      publish(next);
       markActivity(id, { preview: undefined });
       return true;
-    } finally {
-      committingTurn.current = false;
-      releaseStorage();
-    }
+    });
+  }
+  function finishTurn(previous: ProjectState, id: string, answer: Answer, model: string) {
+    const started = updateTurn(previous, id, answer.text, undefined, true);
+    const completed = updateTurn(started, id, answer.text, { answer, model });
+    const project = completed.projects.find(item => item.id === id);
+    if (project?.titleState !== "prompt") return { completed };
+    return { completed: replaceProject(completed, id, item => ({ ...item, titleState: "attempted" })), titlePrompt: project.prompts[0].text };
   }
   async function send() {
-    if (!stateRef.current || busyRef.current || flush.isClosing() || composerLocked || !draft.trim() || (!scope && blankRun.current)) return;
+    if (!stateRef.current || busyRef.current || committingTurn.current || flush.isClosing() || composerLocked || !draft.trim() || (!scope && blankRun.current)) return;
     const id = scope ?? crypto.randomUUID();
     if (runs.current.has(id)) return;
     const control = new AbortController();
@@ -321,26 +363,31 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     if (!scope) blankRun.current = id;
     const prompt: ProjectPrompt = { text: draft, attachments, submittedAt: new Date().toISOString() };
     const options = aiOptions;
+    const tutoringMode = !active || !!active.tutoring;
     setError("");
     markActivity(id, { preview: prompt });
     let submitted = false;
     let text = "";
     let saved = "";
+    let outputStarted = false;
+    let savedStart = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     function checkpoint() {
       if (timer) clearTimeout(timer);
       timer = undefined;
-      if (text === saved) return;
+      if (text === saved && outputStarted === savedStart) return;
       const snapshot = text;
+      const started = outputStarted;
       saved = snapshot;
-      fromRequest(previous => updateTurn(previous, id, snapshot));
+      savedStart = started;
+      fromRequest(previous => updateTurn(previous, id, snapshot, undefined, started));
     }
     partialCheckpoints.current.set(id, checkpoint);
     try {
       const configured = await invoke<boolean>("ai_key_status");
       control.signal.throwIfAborted();
       if (!configured) throw new Error(missingKeyMessage);
-      if (settings.automaticCapture) {
+      if (!tutoringMode && settings.automaticCapture) {
         const available = await invoke<CaptureMonitor[]>("list_capture_monitors").catch(() => { throw new Error("Monitors could not be loaded. Please try again."); });
         control.signal.throwIfAborted();
         if (!available.some(monitor => !settings.disabledMonitorIds.includes(monitor.id))) throw new Error("No enabled monitor is available. Enable a connected monitor in Settings or turn off automatic capture.");
@@ -364,28 +411,39 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         }
       }
       control.signal.throwIfAborted();
-      const answer = await streamAnswer(options, history.items, user, images, history.inputTokens, {
+      const turn: TurnControl = {
         signal: control.signal,
         onUpdate(event) {
+          if ("interruptedText" in event) { text = event.interruptedText; return; }
           if (control.signal.aborted) return;
           if ("searching" in event) markActivity(id, { searching: event.searching });
-          else {
+          else if ("preparing" in event) markActivity(id, { preparing: event.preparing, searching: false });
+          else if ("started" in event) { outputStarted = true; checkpoint(); }
+          else if ("text" in event) {
             text += event.text;
             if (!saved) checkpoint();
             else if (!timer) timer = setTimeout(checkpoint, 180);
           }
         },
-      });
-      if (control.signal.aborted) throw new Error("Response stopped.");
-      fromRequest(previous => {
-        const started = updateTurn(previous, id, answer.text);
-        const completed = updateTurn(started, id, answer.text, { answer, model: options.model });
-        const project = completed.projects.find(item => item.id === id);
-        if (project?.titleState !== "prompt") return completed;
-        queueMicrotask(() => {
-          if (stateRef.current?.projects.find(item => item.id === id)?.titleState === "attempted") void requestTitle(id, project.prompts[0].text, loadAiOptions());
-        });
-        return replaceProject(completed, id, item => ({ ...item, titleState: "attempted" }));
+      };
+      const answer = tutoringMode
+        ? await streamTutoringAnswer(options, history.items, user, images, history.inputTokens, turn, tutoringContext(active?.tutoring),
+          directive => { applyTutoring(active?.tutoring ?? emptyTutoring(), directive, active?.prompts.length ?? 0); })
+        : await streamAnswer(options, history.items, user, images, history.inputTokens, turn);
+      control.signal.throwIfAborted();
+      checkpoint();
+      await withTurnStorage(control.signal, async previous => {
+        const { completed, titlePrompt } = finishTurn(previous, id, answer, options.model);
+        if (completed === previous) return;
+        if (!await flush.commit(completed, true)) throw new Error("TutorPoint could not save the response. Your request can be retried.");
+        if (control.signal.aborted) {
+          const interrupted = updateTurn(previous, id, text, { error: stoppedMessage });
+          if (!await flush.commit(interrupted, true)) flush.update(interrupted);
+          publish(interrupted);
+          return;
+        }
+        publish(completed);
+        if (titlePrompt !== undefined) void requestTitle(id, titlePrompt, loadAiOptions());
       });
     } catch (error) {
       if (submitted) fromRequest(previous => updateTurn(previous, id, text, { error: control.signal.aborted ? stoppedMessage : aiError(error) }));
@@ -452,16 +510,22 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
           const latest = index === prompts.length - 1;
           const errorKey = `${scope}:${index}:${prompt.submittedAt}`;
           const response = prompt.response;
-          const generating = latest && !!currentActivity && (!response?.text || currentActivity.searching || currentActivity.stopping);
+          const historical = tutoring?.plans.find(item => item !== plan && item.groups[0].promptIndex === index);
+          const historicalSteps = historical ? tutoringSteps(historical) : [];
+          const isPlanAnchor = !!plan && planAnchor === index;
+          const steps = isPlanAnchor ? tutoringSteps(plan) : [];
+          const generating = latest && !!currentActivity && (!response?.text || currentActivity.searching || currentActivity.stopping || currentActivity.preparing);
           return <section className="conversation-turn" key={`${index}:${prompt.submittedAt}`} ref={latest ? latestTurn : undefined}>
             <div className="conversation-prompt"><p>{prompt.text}</p><div className="submitted-captures">{(prompt.attachments ?? []).map((attachment, number) => <button key={attachment.id} aria-label={`View submitted screenshot ${number + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} /></button>)}</div></div>
-            {generating && <div className="response-progress" role="status"><span className="ai-spinner" aria-hidden="true" /><span>{currentActivity.stopping ? "Stopping response…" : currentActivity.searching ? "Searching the web…" : "Generating response…"}</span></div>}
+            {generating && <div className="response-progress" role="status"><span className="ai-spinner" aria-hidden="true" /><span>{currentActivity.stopping ? "Stopping response…" : currentActivity.searching ? "Searching the web…" : currentActivity.preparing ? "Preparing guidance…" : "Generating response…"}</span></div>}
             {response && (response.text || response.status === "interrupted") && <article className="conversation-answer" aria-label="TutorPoint response">
-              {response.text && <AssistantMarkdown text={response.text} citations={response.citations} />}
+              {response.text && <AssistantMarkdown text={historical ? "" : response.text} citations={response.citations} />}
               {response.status === "interrupted" && <div className="response-failed"><small>{response.text ? "Interrupted" : "Response did not complete"}</small>
                 {response.error && !dismissedErrors.has(errorKey) && <DismissibleError message={response.error} onDismiss={() => dismissError(errorKey)} />}
               </div>}
             </article>}
+            {historical && <HistoricalTutoringPlan overview={historical.overview} steps={historicalSteps.map(text => ({ text }))} presentedCount={Math.min(historicalSteps.length, historical.completed + 1)} completed={historical.completed === historicalSteps.length} />}
+            {isPlanAnchor && <div ref={guidancePanel} tabIndex={-1}><TutoringGuidance steps={steps.map(text => ({ text }))} viewedIndex={plan.viewed} presentedCount={Math.min(steps.length, plan.completed + 1)} completed={plan.completed === steps.length} doneDisabled={composerLocked || savingStep === scope} onViewStep={index => viewStep(index < plan.viewed ? -1 : 1)} onDone={() => void doneStep()} /></div>}
           </section>;
         })}</div>}
         {pending?.status === "failed" && <div className="response-failed pending-error"><small>Response did not complete</small>{pending.error && !dismissedErrors.has(`${pending.id}:${pending.prompt.submittedAt}`) && <DismissibleError message={pending.error} onDismiss={() => dismissError(`${pending.id}:${pending.prompt.submittedAt}`)} />}</div>}
@@ -470,6 +534,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
           <div className="draft-captures">{attachments.map((attachment, index) => <div className="draft-capture" key={attachment.id}><button aria-label={`View screenshot ${index + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} showBoundary={false} /><span>{index + 1}</span></button><button className="round-icon remove-capture" aria-label={`Remove screenshot ${index + 1}`} disabled={composerLocked} onClick={() => void removeAttachment(attachment.id)}><CloseIcon /></button></div>)}</div>
           <div className="composer-actions">
             <button className="select-capture" aria-label="Select screen region" disabled={!state || composerLocked} onClick={() => void selectRegion()}>▧</button>
+            {planAnchor !== undefined && planAnchor < prompts.length - 1 && <button type="button" className="tutoring-return" onClick={() => { guidancePanel.current?.scrollIntoView({ block: "start" }); guidancePanel.current?.focus({ preventScroll: true }); }}>Return to guidance</button>}
             <button className="round-icon action-icon send" type="button" aria-label={currentActivity ? "Stop response" : "Send task"} disabled={currentActivity ? currentActivity.stopping : !state || composerLocked || !draft.trim()} onClick={() => { if (currentActivity && runId) stopRun(runId); else void send(); }}>{currentActivity ? <StopIcon /> : <ArrowIcon />}</button>
           </div>
         </section>
