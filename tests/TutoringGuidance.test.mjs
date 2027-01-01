@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
-const { TutoringGuidance, HistoricalTutoringPlan } = await server.ssrLoadModule('/src/TutoringGuidance.tsx');
+const { TutoringGuidance, HistoricalTutoringPlan, SupersededTutoringGuidance } = await server.ssrLoadModule('/src/TutoringGuidance.tsx');
 test.after(() => server.close());
 const steps = [{ text: '**First**' }, { text: 'Second' }, { text: 'Secret future' }];
 const render = props => renderToStaticMarkup(React.createElement(TutoringGuidance, { steps, viewedIndex: 0, presentedCount: 1, completed: false, onViewStep() {}, onDone() {}, ...props }));
@@ -41,6 +41,17 @@ test('completion can be reviewed even for a one-step plan', () => {
   assert.match(review, /Task completed/);
   assert.match(review, /Only instruction/);
   assert.match(review, /aria-label="Return to completion"/);
+});
+
+test('superseded guidance is expandable read-only review, not actionable guidance', () => {
+  const html = renderToStaticMarkup(React.createElement(SupersededTutoringGuidance, { overview: 'Old **overview**', steps: steps.slice(0, 2) }));
+  assert.match(html, /<details class="tutoring-history">/);
+  assert.match(html, /<summary>Superseded guidance<\/summary>/);
+  assert.match(html, /Old <strong>overview<\/strong>/);
+  assert.match(html, /Previous step 1/);
+  assert.match(html, /First/);
+  assert.match(html, /Second/);
+  assert.doesNotMatch(html, /<button|Done|Current guidance|Secret future/);
 });
 
 test('historical plans include overview and presented steps but never future instructions', () => {

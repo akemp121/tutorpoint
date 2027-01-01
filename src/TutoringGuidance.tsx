@@ -32,6 +32,22 @@ export function TutoringGuidance({ steps, viewedIndex, presentedCount, completed
   </section>;
 }
 
+type SupersededTutoringGuidanceProps = {
+  overview: string;
+  steps: TutoringStep[];
+};
+
+export function SupersededTutoringGuidance({ overview, steps }: SupersededTutoringGuidanceProps) {
+  return <details className="tutoring-history">
+    <summary>Superseded guidance</summary>
+    <AssistantMarkdown text={overview} />
+    {steps.map((step, index) => <section key={index} aria-label={`Superseded step ${index + 1}`}>
+      <strong>Previous step {index + 1}</strong>
+      <AssistantMarkdown text={step.text} />
+    </section>)}
+  </details>;
+}
+
 type HistoricalTutoringPlanProps = {
   overview: string;
   steps: TutoringStep[];
