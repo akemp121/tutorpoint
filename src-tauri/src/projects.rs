@@ -213,15 +213,7 @@ pub fn save_capture(
     if let Some(id) = project_id {
         let data = fs::read_to_string(root.join("projects.json")).map_err(|e| e.to_string())?;
         let state: Value = serde_json::from_str(&data).map_err(|e| e.to_string())?;
-        if !state
-            .get("projects")
-            .and_then(Value::as_array)
-            .is_some_and(|projects| {
-                projects
-                    .iter()
-                    .any(|p| p.get("id").and_then(Value::as_str) == Some(id))
-            })
-        {
+        if !scope_exists(&state, id) {
             return Err("Project not found".into());
         }
     }
@@ -293,6 +285,19 @@ pub fn read_capture(
         .map_err(|e| e.to_string())
 }
 
+fn scope_exists(state: &Value, id: &str) -> bool {
+    ["projects", "pendingFirst"].iter().any(|key| {
+        state
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+            })
+    })
+}
+
 type References = HashMap<Option<String>, HashSet<String>>;
 fn references(value: &Value) -> Result<References, String> {
     fn add(
@@ -301,6 +306,7 @@ fn references(value: &Value) -> Result<References, String> {
         entries: Option<&Value>,
     ) -> Result<(), String> {
         if let Some(entries) = entries {
+            let mut seen = HashSet::new();
             for entry in entries.as_array().ok_or("Invalid attachments")? {
                 let metadata: CaptureMetadata =
                     serde_json::from_value(entry.clone()).map_err(|e| e.to_string())?;
@@ -318,9 +324,10 @@ fn references(value: &Value) -> Result<References, String> {
                         return Err("Invalid screenshot region".into());
                     }
                 }
-                if !map.entry(scope.clone()).or_default().insert(metadata.id) {
+                if !seen.insert(metadata.id.clone()) {
                     return Err("Duplicate capture ID".into());
                 }
+                map.entry(scope.clone()).or_default().insert(metadata.id);
             }
         }
         Ok(())
@@ -352,6 +359,23 @@ fn references(value: &Value) -> Result<References, String> {
             add(&mut map, scope.clone(), prompt.get("attachments"))?;
         }
     }
+    if let Some(pending) = value.get("pendingFirst") {
+        for entry in pending.as_array().ok_or("Invalid pending first prompts")? {
+            let id = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| safe_id(s) && *s != "_blank")
+                .ok_or("Invalid project ID")?;
+            if !ids.insert(id) {
+                return Err("Duplicate project ID".into());
+            }
+            let prompt = entry
+                .get("prompt")
+                .filter(|p| p.is_object())
+                .ok_or("Invalid pending prompt")?;
+            add(&mut map, Some(id.to_string()), prompt.get("attachments"))?;
+        }
+    }
     Ok(map)
 }
 
@@ -369,21 +393,15 @@ fn write_projects_at(path: &Path, value: &str) -> Result<(), String> {
         .map(references)
         .transpose()?
         .unwrap_or_default();
-    let old_projects: HashSet<&str> = old
-        .as_ref()
-        .and_then(|v| v.get("projects"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|p| p.get("id").and_then(Value::as_str))
-        .collect();
     let mut copies = Vec::new();
     let mut published = false;
     let result = (|| -> Result<(), String> {
         for (scope, ids) in &new_refs {
             for id in ids {
                 let dest = capture_path(root, scope.as_deref(), id)?;
-                let transferable = scope.as_deref().is_some_and(|s| !old_projects.contains(s))
+                let transferable = scope
+                    .as_deref()
+                    .is_some_and(|s| !old.as_ref().is_some_and(|state| scope_exists(state, s)))
                     && old_refs.get(&None).is_some_and(|ids| ids.contains(id));
                 if dest.is_file() && !transferable {
                     continue;
@@ -404,7 +422,20 @@ fn write_projects_at(path: &Path, value: &str) -> Result<(), String> {
                                     .and_then(|p| p.get("prompts"))
                                     .cloned()
                             };
+                            let find_pending = |state: &Value| {
+                                state
+                                    .get("pendingFirst")
+                                    .and_then(Value::as_array)
+                                    .and_then(|ps| {
+                                        ps.iter().find(|p| {
+                                            p.get("id").and_then(Value::as_str) == Some(project_id)
+                                        })
+                                    })
+                                    .and_then(|p| p.get("prompt"))
+                                    .cloned()
+                            };
                             old.as_ref().and_then(find_prompts) == find_prompts(&new)
+                                && old.as_ref().and_then(find_pending) == find_pending(&new)
                         }
                         None => true,
                     };
@@ -624,6 +655,60 @@ mod tests {
         fs::write(&blocker, b"\x89PNG\r\n\x1a\nexample").unwrap();
         write_projects_at(&path, &submitted.to_string()).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"\x89PNG\r\n\x1a\nexample");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pending_transfer_promotion_and_repeated_references() {
+        let root = test_root("pending-promotion");
+        let _ = fs::remove_dir_all(&root);
+        let path = root.join("projects.json");
+        let capture =
+            save_capture_at(&root, None, b"\x89PNG\r\n\x1a\nexample", 10, 10, None).unwrap();
+        let initial = serde_json::json!({"projects":[], "blankDraftAttachments":[capture]});
+        write_projects_at(&path, &initial.to_string()).unwrap();
+        let pending = serde_json::json!({"projects":[], "pendingFirst":[{"id":"one", "prompt":{"attachments":[capture]}}]});
+        assert!(scope_exists(&pending, "one"));
+        assert!(!scope_exists(&pending, "other"));
+        write_projects_at(&path, &pending.to_string()).unwrap();
+        let file = capture_path(&root, Some("one"), &capture.id).unwrap();
+        assert!(file.is_file());
+        assert!(!capture_path(&root, None, &capture.id).unwrap().exists());
+        cleanup_unreferenced(&root, &references(&pending).unwrap()).unwrap();
+        assert!(file.is_file());
+        let promoted = serde_json::json!({"projects":[{"id":"one", "prompts":[{"attachments":[capture]}, {"attachments":[capture]}], "draftAttachments":[capture]}]});
+        write_projects_at(&path, &promoted.to_string()).unwrap();
+        assert!(file.is_file());
+        assert_eq!(references(&promoted).unwrap()[&Some("one".into())].len(), 1);
+        fs::remove_file(&file).unwrap();
+        assert!(write_projects_at(&path, &serde_json::json!({"projects":[{"id":"one", "prompts":[{"attachments":[capture]}, {"attachments":[capture]}, {"text":"new"}], "draftAttachments":[capture]}]}).to_string()).is_err());
+        write_projects_at(&path, &promoted.to_string()).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pending_scope_validation_and_missing_promotion() {
+        let root = test_root("pending-validation");
+        let _ = fs::remove_dir_all(&root);
+        let path = root.join("projects.json");
+        let capture = save_capture_at(
+            &root,
+            Some("one"),
+            b"\x89PNG\r\n\x1a\nexample",
+            10,
+            10,
+            None,
+        )
+        .unwrap();
+        let pending = serde_json::json!({"projects":[], "pendingFirst":[{"id":"one", "prompt":{"attachments":[capture]}}]});
+        write_projects_at(&path, &pending.to_string()).unwrap();
+        let duplicate = serde_json::json!({"projects":[{"id":"one", "prompts":[]}], "pendingFirst":[{"id":"one", "prompt":{}}]});
+        assert!(references(&duplicate).is_err());
+        assert!(references(&serde_json::json!({"projects":[], "pendingFirst":{}})).is_err());
+        fs::remove_file(capture_path(&root, Some("one"), &capture.id).unwrap()).unwrap();
+        let promoted =
+            serde_json::json!({"projects":[{"id":"one", "prompts":[{"attachments":[capture]}]}]});
+        assert!(write_projects_at(&path, &promoted.to_string()).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
