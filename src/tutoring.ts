@@ -1,0 +1,108 @@
+export type TutoringDirective =
+  | { kind: "plan"; mode: "new" | "append"; overview: string; steps: string[] }
+  | { kind: "correct"; mode: "new" | "append" };
+
+export interface TutoringGroup { promptIndex: number; overview: string; steps: string[] }
+export interface TutoringPlan { overview: string; groups: TutoringGroup[]; completed: number; viewed: number }
+export interface TutoringState { plans: TutoringPlan[]; activePlan: number | null }
+
+export const emptyTutoring = (): TutoringState => ({ plans: [], activePlan: null });
+export const tutoringSteps = (plan: TutoringPlan): string[] => plan.groups.flatMap(group => group.steps);
+
+/** Validate untrusted persisted state, including its links to conversation prompts. */
+export function validTutoring(value: unknown, promptCount = Number.MAX_SAFE_INTEGER): value is TutoringState {
+  if (!value || typeof value !== "object") return false;
+  const state = value as TutoringState;
+  if (!Array.isArray(state.plans) || (state.plans.length === 0 ? state.activePlan !== null : state.activePlan !== state.plans.length - 1)) return false;
+  const indices = new Set<number>();
+  let previousPlanStart = -1;
+  for (const [index, plan] of state.plans.entries()) {
+    if (!plan || typeof plan.overview !== "string" || !plan.overview.trim() || !Array.isArray(plan.groups) || !plan.groups.length) return false;
+    let last = -1;
+    let count = 0;
+    for (const group of plan.groups) {
+      if (!group || !Number.isSafeInteger(group.promptIndex) || group.promptIndex < 0 || group.promptIndex >= promptCount || group.promptIndex <= last || indices.has(group.promptIndex) ||
+          typeof group.overview !== "string" || !group.overview.trim() || !Array.isArray(group.steps) || !group.steps.length ||
+          !group.steps.every(step => typeof step === "string" && !!step.trim())) return false;
+      last = group.promptIndex;
+      indices.add(last);
+      count += group.steps.length;
+    }
+    if (plan.overview !== plan.groups[0].overview || plan.groups[0].promptIndex <= previousPlanStart ||
+        !Number.isSafeInteger(plan.completed) || plan.completed < 0 || plan.completed > count ||
+        !Number.isSafeInteger(plan.viewed) || plan.viewed < 0 || plan.viewed >= count || plan.viewed > plan.completed ||
+        (index < state.plans.length - 1 && plan.completed !== count)) return false;
+    previousPlanStart = plan.groups[0].promptIndex;
+  }
+  // Groups in an older plan cannot postdate the creation of its successor.
+  return state.plans.every((plan, i) => i === state.plans.length - 1 || plan.groups[plan.groups.length - 1].promptIndex < state.plans[i + 1].groups[0].promptIndex);
+}
+
+function checked(state: TutoringState): TutoringState {
+  if (!validTutoring(state)) throw new Error("Invalid tutoring state");
+  return JSON.parse(JSON.stringify(state)) as TutoringState;
+}
+
+export function applyTutoring(state: TutoringState, directive: TutoringDirective, promptIndex: number): TutoringState {
+  const next = checked(state);
+  if (!Number.isSafeInteger(promptIndex) || promptIndex < 0 || !directive || (directive.mode !== "new" && directive.mode !== "append")) throw new Error("Invalid tutoring directive");
+  const active = next.activePlan === null ? undefined : next.plans[next.activePlan];
+  const latest = active?.groups[active.groups.length - 1];
+  if (latest && promptIndex <= latest.promptIndex) throw new Error("Prompt index must advance");
+  if (directive.kind === "plan") {
+    if (typeof directive.overview !== "string" || !directive.overview.trim() || !Array.isArray(directive.steps) || !directive.steps.length || !directive.steps.every(step => typeof step === "string" && !!step.trim())) throw new Error("Invalid tutoring plan");
+    const group = { promptIndex, overview: directive.overview, steps: [...directive.steps] };
+    if (directive.mode === "new") {
+      if (active && active.completed !== tutoringSteps(active).length) throw new Error("Cannot replace an active plan");
+      next.plans.push({ overview: group.overview, groups: [group], completed: 0, viewed: 0 });
+      next.activePlan = next.plans.length - 1;
+    } else {
+      if (!active) throw new Error("No plan to append to");
+      const oldCount = tutoringSteps(active).length;
+      active.groups.push(group);
+      if (active.completed === oldCount) active.viewed = oldCount;
+    }
+  } else if (directive.kind === "correct") {
+    if (!active || !latest) throw new Error("No plan group to correct");
+    if (directive.mode === "new") {
+      if (active.groups.length < 2) throw new Error("Group is already a new plan");
+      const prefix = tutoringSteps(active).length - latest.steps.length;
+      if (active.completed < prefix) throw new Error("Cannot pivot an active plan");
+      active.groups.pop();
+      const completed = active.completed - prefix;
+      const viewed = Math.max(0, active.viewed - prefix);
+      active.completed = prefix;
+      active.viewed = Math.min(active.viewed, prefix - 1);
+      next.plans.push({ overview: latest.overview, groups: [latest], completed, viewed });
+      next.activePlan = next.plans.length - 1;
+    } else {
+      if (active.groups.length !== 1 || next.plans.length < 2) throw new Error("Group is not a new plan");
+      const previous = next.plans[next.plans.length - 2];
+      const prefix = tutoringSteps(previous).length;
+      previous.groups.push(latest);
+      previous.completed = prefix + active.completed;
+      previous.viewed = prefix + active.viewed;
+      next.plans.pop();
+      next.activePlan = next.plans.length - 1;
+    }
+  } else throw new Error("Invalid tutoring directive");
+  if (!validTutoring(next)) throw new Error("Unsafe tutoring change");
+  return next;
+}
+
+export function navigateTutoring(state: TutoringState, delta: -1 | 1): TutoringState {
+  const next = checked(state);
+  if (delta !== -1 && delta !== 1) throw new Error("Invalid navigation");
+  const plan = next.activePlan === null ? undefined : next.plans[next.activePlan];
+  if (plan) plan.viewed = Math.max(0, Math.min(plan.viewed + delta, plan.completed, tutoringSteps(plan).length - 1));
+  return next;
+}
+
+export function completeTutoringStep(state: TutoringState): TutoringState {
+  const next = checked(state);
+  const plan = next.activePlan === null ? undefined : next.plans[next.activePlan];
+  if (!plan || plan.completed === tutoringSteps(plan).length || plan.viewed !== plan.completed) throw new Error("No current step to complete");
+  plan.completed++;
+  if (plan.completed < tutoringSteps(plan).length) plan.viewed = plan.completed;
+  return next;
+}

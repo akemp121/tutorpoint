@@ -1,4 +1,5 @@
 import type { CaptureAttachment } from "./capture";
+import { validTutoring, type TutoringState } from "./tutoring";
 
 export interface AiCitation { url: string; title: string; startIndex?: number; endIndex?: number }
 export interface AiResponse {
@@ -31,6 +32,7 @@ export interface Project {
   name: string;
   prompts: ProjectPrompt[];
   draft: string;
+  tutoring?: TutoringState;
   draftAttachments?: CaptureAttachment[];
   context?: AiContext;
   titleState?: "prompt" | "attempted" | "renamed";
@@ -113,6 +115,7 @@ function parseState(raw: string): ProjectState {
         typeof project.name !== "string" || typeof project.draft !== "string" ||
         !validAttachments(project.draftAttachments) || !validAttachments(project.screenChecks) ||
         !Array.isArray(project.prompts) || project.prompts.length === 0 || !project.prompts.every(validPrompt) ||
+        (project.tutoring !== undefined && !validTutoring(project.tutoring, project.prompts.length)) ||
         project.prompts.slice(0, -1).some(prompt => prompt.response?.status === "streaming") ||
         (project.titleState !== undefined && !["prompt", "attempted", "renamed"].includes(project.titleState)) ||
         (project.context !== undefined && (!project.context || typeof project.context.model !== "string" ||
