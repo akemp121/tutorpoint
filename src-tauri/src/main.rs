@@ -20,9 +20,12 @@ async fn select_capture_region(
         &image.png,
         image.width,
         image.height,
-        image.region,
+        image.region.clone(),
     )
-    .map(Some)
+    .map(|metadata| {
+        screen_capture::remember_capture(&metadata.id, image);
+        Some(metadata)
+    })
 }
 
 #[tauri::command]
@@ -41,9 +44,12 @@ async fn automatic_capture(
         &image.png,
         image.width,
         image.height,
-        image.region,
+        image.region.clone(),
     )
-    .map(Some)
+    .map(|metadata| {
+        screen_capture::remember_capture(&metadata.id, image);
+        Some(metadata)
+    })
 }
 
 fn main() {
@@ -61,6 +67,8 @@ fn main() {
             projects::read_capture,
             projects::copy_capture_to_blank,
             screen_capture::list_capture_monitors,
+            screen_capture::show_visual_callout,
+            screen_capture::dismiss_visual_callout,
             select_capture_region,
             automatic_capture,
         ])

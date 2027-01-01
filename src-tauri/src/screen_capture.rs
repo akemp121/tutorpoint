@@ -21,8 +21,14 @@ pub struct CapturedScreen {
     pub width: u32,
     pub height: u32,
     pub region: Option<CaptureRegion>,
+    #[cfg(windows)]
+    provenance: Option<provenance::Snapshot>,
 }
 
+#[cfg(windows)]
+mod callout;
+#[cfg(windows)]
+mod provenance;
 #[cfg(windows)]
 mod selector;
 
@@ -71,7 +77,7 @@ impl DesktopRect {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct DisplayGeometry {
     id: String,
     rect: DesktopRect,
@@ -426,6 +432,7 @@ mod native {
             width,
             height,
             region,
+            provenance: None,
         })
     }
     fn on_main<T: Send + 'static>(
@@ -487,6 +494,7 @@ mod native {
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .map_err(|_| "A capture is already in progress")?;
         let _guard = Guard;
+        callout::dismiss();
         let _dpi = DpiGuard::new()?;
         let foreground = ForegroundGuard(unsafe { GetForegroundWindow() });
         let result = (|| {
@@ -577,7 +585,7 @@ mod native {
                 }
                 Ok(hidden)
             })??;
-            let (pixels, width, height) = with_restoration(
+            let ((pixels, width, height), windows) = with_restoration(
                 || {
                     if unsafe { DwmFlush() } < 0 {
                         return Err("Could not synchronize windows before capture".into());
@@ -587,12 +595,19 @@ mod native {
                     if unsafe { DwmFlush() } < 0 {
                         return Err("Could not synchronize hidden desktop before capture".into());
                     }
-                    capture(desktop, &enabled)
+                    let before = provenance::windows();
+                    let pixels = capture(desktop, &enabled)?;
+                    let windows =
+                        before.filter(|windows| provenance::windows().as_ref() == Some(windows));
+                    Ok((pixels, windows))
                 },
                 || on_main(&app, move || restore_windows(&hidden))?,
             )?;
             drop(foreground);
-            let image = encode(pixels, width, height, region)?;
+            let mut image = encode(pixels, width, height, region)?;
+            image.provenance = windows.map(|windows| {
+                provenance::Snapshot::new(desktop, enabled.clone(), displays.clone(), windows)
+            });
             if !topology_unchanged()? {
                 return Ok(None);
             }
@@ -602,6 +617,19 @@ mod native {
             Ok(Some(image))
         })();
         result
+    }
+    pub(super) fn current_layout() -> Option<Vec<DisplayGeometry>> {
+        let _dpi = DpiGuard::new().ok()?;
+        Some(
+            monitors()
+                .ok()?
+                .into_iter()
+                .map(|monitor| DisplayGeometry {
+                    id: monitor.info.id,
+                    rect: monitor.rect,
+                })
+                .collect(),
+        )
     }
     pub async fn select(
         app: tauri::AppHandle,
@@ -655,6 +683,44 @@ pub async fn automatic_capture(
         let _ = (app, disabled_monitor_ids);
         Err("Screen capture is only supported on Windows".into())
     }
+}
+
+pub fn remember_capture(id: &str, image: CapturedScreen) {
+    #[cfg(windows)]
+    if let Some(snapshot) = image.provenance {
+        provenance::remember(id, snapshot);
+    }
+    #[cfg(not(windows))]
+    let _ = (id, image);
+}
+
+#[derive(Deserialize)]
+pub struct CalloutRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[tauri::command]
+pub async fn show_visual_callout(capture_id: String, rect: CalloutRect) -> bool {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || provenance::show(&capture_id, rect))
+            .await
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (capture_id, rect.x, rect.y, rect.width, rect.height);
+        false
+    }
+}
+
+#[tauri::command]
+pub fn dismiss_visual_callout() {
+    #[cfg(windows)]
+    callout::dismiss();
 }
 
 #[cfg(test)]
