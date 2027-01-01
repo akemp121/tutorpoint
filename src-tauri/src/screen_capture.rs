@@ -172,7 +172,6 @@ mod native {
         Graphics::{
             Dwm::{
                 DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_CLOAKED,
-                DWMWA_TRANSITIONS_FORCEDISABLED,
             },
             Gdi::*,
         },
@@ -425,11 +424,10 @@ mod native {
     }
     struct SuppressedWindow {
         handle: isize,
-        transitions: i32,
         cloaked: bool,
     }
 
-    // Called on the window-owning thread. Restore visibility before re-enabling transitions.
+    // Called on the window-owning thread. Restore only the visibility change we made.
     fn restore_windows(windows: &[SuppressedWindow]) -> Result<(), String> {
         let mut failed = false;
         for window in windows.iter().rev() {
@@ -454,15 +452,6 @@ mod native {
                     if IsWindowVisible(hwnd) == 0 {
                         failed = true;
                     }
-                }
-                if DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-                    (&window.transitions as *const i32).cast(),
-                    size_of::<i32>() as u32,
-                ) < 0
-                {
-                    failed = true;
                 }
             }
         }
@@ -544,37 +533,15 @@ mod native {
                             if already_cloaked != 0 {
                                 continue;
                             }
-                            let mut transitions = 0i32;
-                            if DwmGetWindowAttribute(
-                                hwnd,
-                                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-                                (&mut transitions as *mut i32).cast(),
-                                size_of::<i32>() as u32,
-                            ) < 0
-                            {
-                                return Err("Unable to query application window transitions".into());
-                            }
-                            let disabled = 1i32;
-                            if DwmSetWindowAttribute(
-                                hwnd,
-                                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-                                (&disabled as *const i32).cast(),
-                                size_of::<i32>() as u32,
-                            ) < 0
-                            {
-                                return Err(
-                                    "Unable to disable application window transitions".into()
-                                );
-                            }
+                            let cloak = 1i32;
                             let cloaked = DwmSetWindowAttribute(
                                 hwnd,
                                 DWMWA_CLOAK as u32,
-                                (&disabled as *const i32).cast(),
+                                (&cloak as *const i32).cast(),
                                 size_of::<i32>() as u32,
                             ) >= 0;
                             hidden.push(SuppressedWindow {
                                 handle: hwnd as isize,
-                                transitions,
                                 cloaked,
                             });
                             if !cloaked {
