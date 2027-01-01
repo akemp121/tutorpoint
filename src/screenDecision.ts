@@ -29,6 +29,11 @@ function explicitlyRequestsCapture(prompt: string): boolean {
     || /^(?:(?:please|could you|can you|would you)\s+)?(?:please\s+)?(?:check|look at|see)\s+(?:my|the)\s+(?:screen|desktop)(?:\s+(?:now|again))?(?:\s+please)?$/.test(text);
 }
 
+function refusesCapture(prompt: string): boolean {
+  return /\b(?:don['’]t|do not|never|without)\s+(?:take|taking|grab|grabbing|capture|capturing|check|checking|look(?:ing)? at|see(?:ing)?)\b[^.!?\n]{0,60}\b(?:screen(?:shot|\s+capture)?|desktop)\b/i.test(prompt)
+    || /\b(?:no|without)\s+(?:a\s+)?(?:screenshots?|screen\s+captures?)\b/i.test(prompt);
+}
+
 export function parseScreenDecision(response: Record<string, unknown>, input: ScreenDecisionInput): ScreenDecision {
   const output = response.output;
   if (!Array.isArray(output)) throw new Error("Invalid screen preflight response.");
@@ -45,7 +50,7 @@ export function parseScreenDecision(response: Record<string, unknown>, input: Sc
   const decision = value as Record<string, unknown>;
   if (Object.keys(decision).sort().join(",") !== "explanation,kind" || typeof decision.explanation !== "string" || decision.explanation.length > 300) throw new Error("Invalid screen preflight response.");
   if (decision.kind === "continue") return { kind: "continue" };
-  if (decision.kind === "agent_capture") return { kind: "agent_capture" };
+  if (decision.kind === "agent_capture") return input.phase === "user_prompt" && refusesCapture(input.prompt) ? { kind: "continue" } : { kind: "agent_capture" };
   if (decision.kind === "user_capture") {
     return input.phase === "user_prompt" && explicitlyRequestsCapture(input.prompt) ? { kind: "user_capture" } : { kind: "continue" };
   }
@@ -59,6 +64,8 @@ export function parseScreenDecision(response: Record<string, unknown>, input: Sc
 }
 
 export async function decideScreen(input: ScreenDecisionInput, options: AiOptions, control: TurnControl, transport: ScreenDecisionTransport): Promise<ScreenDecision> {
+  control.signal.throwIfAborted();
+  if (input.phase === "user_prompt" && explicitlyRequestsCapture(input.prompt)) return { kind: "user_capture" };
   const body = {
     model: options.model,
     reasoning: { effort: options.effort },
