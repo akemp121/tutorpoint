@@ -44,8 +44,13 @@ test("shared transport callback survives completion, errors, stops and concurren
     emit(starts[2].requestId, 'error', { message: 'failure' });
     await failedCheck;
     assert.equal(callbacks.size, 1);
-    unload();
+    const last = generateTitle(options, 'closing', new AbortController().signal);
+    const closedCheck = assert.rejects(last, /Response stopped/);
     await tick();
+    unload();
+    await closedCheck;
+    await tick();
+    assert.ok(cancellations.includes(starts[3].requestId));
     assert.equal(callbacks.size, 0);
   } finally { await server.close(); delete globalThis.window; }
 });

@@ -160,17 +160,26 @@ function transportError(error: unknown) {
 const transportHandlers = new Map<string, (event: TransportEvent) => void>();
 let transportListener: Promise<() => void> | undefined;
 let transportPageClosed = false;
+let transportCleanupRegistered = false;
 function ensureTransportListener() {
   if (!transportListener) {
     transportListener = listen<TransportEvent>("openai-event", ({ payload }) => {
       transportHandlers.get(payload.requestId)?.(payload);
     }).catch(error => { transportListener = undefined; throw error; });
-    if (typeof window !== "undefined") window.addEventListener("pagehide", () => {
-      transportPageClosed = true;
-      for (const requestId of transportHandlers.keys()) void invoke("openai_cancel", { requestId }).catch(() => {});
-      transportHandlers.clear();
-      void transportListener?.then(unlisten => unlisten()).catch(() => {});
-    }, { once: true });
+    if (!transportCleanupRegistered && typeof window !== "undefined") {
+      transportCleanupRegistered = true;
+      window.addEventListener("pagehide", () => {
+        transportPageClosed = true;
+        const pending = [...transportHandlers];
+        const cancellations = pending.map(([requestId, handler]) => {
+          handler({ requestId, type: "cancelled", data: null });
+          return invoke("openai_cancel", { requestId });
+        });
+        transportHandlers.clear();
+        // Keep the shared callback registered while the native cancellations are dispatched.
+        void Promise.allSettled(cancellations).then(() => transportListener).then(unlisten => unlisten?.()).catch(() => {});
+      }, { once: true });
+    }
   }
   return transportListener;
 }
