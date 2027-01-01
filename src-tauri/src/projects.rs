@@ -48,9 +48,112 @@ fn initialize(root: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => References::new(),
         Err(e) => return Err(e.to_string()),
     };
+    recover_removed(root, &refs)?;
     cleanup_unreferenced(root, &refs)?;
     roots.insert(root.to_path_buf(), lock);
     Ok(())
+}
+
+fn removed_path(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".removed");
+    PathBuf::from(name)
+}
+
+fn recover_removed(root: &Path, refs: &References) -> Result<(), String> {
+    let dirs = match fs::read_dir(root.join("captures")) {
+        Ok(dirs) => dirs,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    for dir in dirs {
+        let dir = dir.map_err(|e| e.to_string())?;
+        if !dir.file_type().map_err(|e| e.to_string())?.is_dir() {
+            continue;
+        }
+        let name = dir.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let scope = if name == "_blank" {
+            None
+        } else if safe_id(name) {
+            Some(name.to_string())
+        } else {
+            continue;
+        };
+        for entry in fs::read_dir(dir.path()).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".png.removed")) else {
+                continue;
+            };
+            if !safe_id(id) {
+                continue;
+            }
+            if refs.get(&scope).is_some_and(|ids| ids.contains(id)) {
+                let dest = capture_path(root, scope.as_deref(), id)?;
+                if dest.exists() {
+                    return Err(format!(
+                        "Cannot restore {}: destination exists",
+                        dest.display()
+                    ));
+                }
+                fs::rename(entry.path(), dest).map_err(|e| e.to_string())?;
+            } else {
+                fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn prompt_membership_unchanged(old: &Value, new: &Value, project_id: &str, id: &str) -> bool {
+    fn prompts(state: &Value, project_id: &str) -> Vec<Value> {
+        state
+            .get("projects")
+            .and_then(Value::as_array)
+            .and_then(|ps| {
+                ps.iter()
+                    .find(|p| p.get("id").and_then(Value::as_str) == Some(project_id))
+            })
+            .and_then(|p| p.get("prompts"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn pending(state: &Value, project_id: &str) -> Option<Value> {
+        state
+            .get("pendingFirst")
+            .and_then(Value::as_array)
+            .and_then(|ps| {
+                ps.iter()
+                    .find(|p| p.get("id").and_then(Value::as_str) == Some(project_id))
+            })
+            .and_then(|p| p.get("prompt"))
+            .cloned()
+    }
+    fn has(prompt: &Value, id: &str) -> bool {
+        prompt
+            .get("attachments")
+            .and_then(Value::as_array)
+            .is_some_and(|a| {
+                a.iter()
+                    .any(|v| v.get("id").and_then(Value::as_str) == Some(id))
+            })
+    }
+    let old_prompts = prompts(old, project_id);
+    prompts(new, project_id)
+        .iter()
+        .enumerate()
+        .all(|(i, p)| !has(p, id) || old_prompts.get(i).is_some_and(|p| has(p, id)))
+        && !pending(new, project_id).as_ref().is_some_and(|p| {
+            has(p, id)
+                && !pending(old, project_id)
+                    .as_ref()
+                    .is_some_and(|p| has(p, id))
+        })
 }
 
 fn cleanup_unreferenced(root: &Path, refs: &References) -> Result<(), String> {
@@ -394,7 +497,7 @@ fn write_projects_at(path: &Path, value: &str) -> Result<(), String> {
         .transpose()?
         .unwrap_or_default();
     let mut copies = Vec::new();
-    let mut published = false;
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
     let result = (|| -> Result<(), String> {
         for (scope, ids) in &new_refs {
             for id in ids {
@@ -409,34 +512,9 @@ fn write_projects_at(path: &Path, value: &str) -> Result<(), String> {
                 if !transferable {
                     let unchanged = old_refs.get(scope).is_some_and(|set| set.contains(id));
                     let prompts_unchanged = match scope {
-                        Some(project_id) => {
-                            let find_prompts = |state: &Value| {
-                                state
-                                    .get("projects")
-                                    .and_then(Value::as_array)
-                                    .and_then(|ps| {
-                                        ps.iter().find(|p| {
-                                            p.get("id").and_then(Value::as_str) == Some(project_id)
-                                        })
-                                    })
-                                    .and_then(|p| p.get("prompts"))
-                                    .cloned()
-                            };
-                            let find_pending = |state: &Value| {
-                                state
-                                    .get("pendingFirst")
-                                    .and_then(Value::as_array)
-                                    .and_then(|ps| {
-                                        ps.iter().find(|p| {
-                                            p.get("id").and_then(Value::as_str) == Some(project_id)
-                                        })
-                                    })
-                                    .and_then(|p| p.get("prompt"))
-                                    .cloned()
-                            };
-                            old.as_ref().and_then(find_prompts) == find_prompts(&new)
-                                && old.as_ref().and_then(find_pending) == find_pending(&new)
-                        }
+                        Some(project_id) => old.as_ref().is_some_and(|state| {
+                            prompt_membership_unchanged(state, &new, project_id, id)
+                        }),
                         None => true,
                     };
                     if unchanged && prompts_unchanged {
@@ -450,59 +528,60 @@ fn write_projects_at(path: &Path, value: &str) -> Result<(), String> {
                 fs::copy(source, &dest).map_err(|e| e.to_string())?;
             }
         }
-        // Delete removed files before publishing the new document. Missing files are
-        // accepted here so a partially failed deletion can be retried safely.
-        let mut transferred = Vec::new();
+        // Stage removals so failed publication can restore the original files.
         for (scope, ids) in &old_refs {
             for id in ids {
                 if new_refs.get(scope).is_some_and(|set| set.contains(id)) {
                     continue;
                 }
                 let file = capture_path(root, scope.as_deref(), id)?;
-                if scope.is_none()
-                    && copies
-                        .iter()
-                        .any(|copy| copy.file_name() == file.file_name())
-                {
-                    transferred.push(file);
-                    continue;
-                }
-                if let Err(e) = fs::remove_file(file) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        return Err(e.to_string());
+                let removed = removed_path(&file);
+                match fs::symlink_metadata(&file) {
+                    Ok(metadata) if !metadata.is_file() => {
+                        return Err(format!("Not a capture file: {}", file.display()))
                     }
+                    Ok(_) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e.to_string()),
                 }
+                if removed.exists() {
+                    return Err(format!(
+                        "Staged capture already exists: {}",
+                        removed.display()
+                    ));
+                }
+                fs::rename(&file, &removed).map_err(|e| e.to_string())?;
+                staged.push((file, removed));
             }
         }
         write_file(path, value).map_err(|e| e.to_string())?;
-        published = true;
-        for file in transferred {
-            match fs::remove_file(file) {
-                Ok(()) => (),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e.to_string()),
-            }
-        }
         Ok(())
     })();
     if let Err(error) = result {
-        if !published {
-            let mut cleanup_errors = Vec::new();
-            for copy in copies {
-                if let Err(e) = fs::remove_file(&copy) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        cleanup_errors.push(format!("{}: {e}", copy.display()));
-                    }
-                }
-            }
-            if !cleanup_errors.is_empty() {
-                return Err(format!(
-                    "{error}; copy cleanup failed: {}",
-                    cleanup_errors.join(", ")
-                ));
+        let mut cleanup_errors = Vec::new();
+        for (file, removed) in staged.iter().rev() {
+            if let Err(e) = fs::rename(removed, file) {
+                cleanup_errors.push(format!("{}: {e}", file.display()));
             }
         }
+        for copy in copies {
+            if let Err(e) = fs::remove_file(&copy) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    cleanup_errors.push(format!("{}: {e}", copy.display()));
+                }
+            }
+        }
+        if !cleanup_errors.is_empty() {
+            return Err(format!(
+                "{error}; rollback failed: {}",
+                cleanup_errors.join(", ")
+            ));
+        }
         return Err(error);
+    }
+    // Once published, cleanup is best effort; initialization retries it.
+    for (_, removed) in staged {
+        let _ = fs::remove_file(removed);
     }
     Ok(())
 }
@@ -535,9 +614,10 @@ mod tests {
         assert!(!capture_path(&root, None, &capture.id).unwrap().exists());
         fs::remove_file(capture_path(&root, Some("project-1"), &capture.id).unwrap()).unwrap();
         let changed = serde_json::json!({"projects":[{"id":"project-1","prompts":[{"attachments":[capture]}, {"text":"new"}]}],"blankDraftAttachments":[]});
-        assert!(write_projects_at(&path, &changed.to_string()).is_err());
-        write_projects_at(&path, &submitted.to_string()).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), submitted.to_string());
+        write_projects_at(&path, &changed.to_string()).unwrap();
+        let newly_attached = serde_json::json!({"projects":[{"id":"project-1","prompts":[{"attachments":[capture]}, {"attachments":[capture]}]}]});
+        assert!(write_projects_at(&path, &newly_attached.to_string()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed.to_string());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -681,7 +761,7 @@ mod tests {
         assert!(file.is_file());
         assert_eq!(references(&promoted).unwrap()[&Some("one".into())].len(), 1);
         fs::remove_file(&file).unwrap();
-        assert!(write_projects_at(&path, &serde_json::json!({"projects":[{"id":"one", "prompts":[{"attachments":[capture]}, {"attachments":[capture]}, {"text":"new"}], "draftAttachments":[capture]}]}).to_string()).is_err());
+        write_projects_at(&path, &serde_json::json!({"projects":[{"id":"one", "prompts":[{"attachments":[capture]}, {"attachments":[capture]}, {"text":"new"}], "draftAttachments":[capture]}]}).to_string()).unwrap();
         write_projects_at(&path, &promoted.to_string()).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
@@ -709,6 +789,41 @@ mod tests {
         let promoted =
             serde_json::json!({"projects":[{"id":"one", "prompts":[{"attachments":[capture]}]}]});
         assert!(write_projects_at(&path, &promoted.to_string()).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_publication_restores_removed_capture_and_recovery_uses_document() {
+        let root = test_root("publication-rollback");
+        let _ = fs::remove_dir_all(&root);
+        let path = root.join("projects.json");
+        let capture = save_capture_at(
+            &root,
+            Some("one"),
+            b"\x89PNG\r\n\x1a\nexample",
+            10,
+            10,
+            None,
+        )
+        .unwrap();
+        let original =
+            serde_json::json!({"projects":[{"id":"one","prompts":[{"attachments":[capture]}]}]});
+        write_projects_at(&path, &original.to_string()).unwrap();
+        let file = capture_path(&root, Some("one"), &capture.id).unwrap();
+        let staged = removed_path(&file);
+        fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        let deleted = serde_json::json!({"projects":[]});
+        assert!(write_projects_at(&path, &deleted.to_string()).is_err());
+        assert!(file.is_file());
+        assert!(!staged.exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original.to_string());
+        fs::remove_dir(path.with_extension("json.tmp")).unwrap();
+        fs::rename(&file, &staged).unwrap();
+        recover_removed(&root, &references(&original).unwrap()).unwrap();
+        assert!(file.is_file());
+        fs::rename(&file, &staged).unwrap();
+        recover_removed(&root, &references(&deleted).unwrap()).unwrap();
+        assert!(!staged.exists());
         fs::remove_dir_all(root).unwrap();
     }
 
