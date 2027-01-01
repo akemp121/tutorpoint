@@ -24,4 +24,11 @@ Implemented the Windows capture, settings, storage, and screenshot UI. AI-trigge
 - [x] Replace the text glyph in the send button with a centered arrow icon. Give it consistent sizing and hover, focus, and disabled states without changing Enter or Shift+Enter behavior.
 - [x] Keep the same TutorPoint window visible in place under the dimmed selection overlay. At drag completion, briefly cloak it (or hide it if cloaking is unavailable) only for compositor synchronization and pixel readback, then restore it before PNG encoding and disk persistence. Windows 11 smoke tests at 125% scaling verified stable window identity and position during selection, focus restoration on Escape, and screenshots free of both TutorPoint and picker pixels. The native restoration test also covers readback failure.
 
+### Follow-up polish
+
+- [ ] Reduce screenshot thumbnails to roughly two-thirds of their current size in the draft and submitted history. Use about 42 px for the current 62 px width, keeping draft thumbnails square and leaving the expanded viewer size unchanged.
+- [ ] Replace the draft remove button’s text glyph with a centered SVG ×. Center the circular button on the thumbnail’s top-right corner so one-quarter overlaps the image. Reserve enough space in the scrollable gallery to avoid clipping the button or focus ring. Keep it visible when the pointer moves from the thumbnail onto the button, and preserve keyboard and touch access.
+- [ ] Use the same centered SVG × in the expanded viewer’s close button. Keep its position above and to the right of the image and preserve Escape dismissal and focus return.
+- [ ] Give Settings and Projects matching circular Back buttons styled like Send. Center a left-arrow SVG and share the circular icon-button styling without sharing Send’s absolute positioning or changing navigation behavior. Verify hover, focus, and contrast in both views.
+
 Later milestones own AI requests (4), step-by-step guidance and Done navigation (5), and screen-grounded verification and guidance revision (6). Connect the capture and checkpoint primitives at those milestones without adding placeholder AI behavior here.
