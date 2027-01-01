@@ -49,6 +49,10 @@ mod credentials {
                 };
             }
             let credential = &*ptr;
+            if credential.CredentialBlob.is_null() || credential.CredentialBlobSize == 0 {
+                CredFree(ptr.cast());
+                return Err("Stored credential is invalid.".into());
+            }
             let bytes = std::slice::from_raw_parts(
                 credential.CredentialBlob,
                 credential.CredentialBlobSize as usize,
@@ -206,7 +210,11 @@ fn classify_error(status: Option<u16>, error: &Value) -> SafeError {
         ),
         (_, _, "reasoning.effort", _) => SafeError::new(
             "unsupported_reasoning_effort",
-            "The selected reasoning effort is not supported.",
+            "This model does not support the selected thinking level. Choose another level in Settings.",
+        ),
+        ("web_search_failed" | "web_search_error", _, _, _) => SafeError::new(
+            "web_search_failed",
+            "OpenAI web search failed.",
         ),
         (_, _, _, Some(401 | 403)) => SafeError::new(
             "auth",
@@ -217,7 +225,7 @@ fn classify_error(status: Option<u16>, error: &Value) -> SafeError {
         }
         (_, _, _, Some(413)) => SafeError::new(
             "image_limit",
-            "The request is too large. Try fewer or smaller images.",
+            "The request is too large. Try a shorter prompt or fewer or smaller images.",
         ),
         _ => SafeError::new(
             "provider_error",
@@ -233,7 +241,32 @@ fn prepare(endpoint: &str, mut body: Value) -> Result<Value, String> {
     let object = body
         .as_object_mut()
         .ok_or("Request body must be an object.")?;
+    if !matches!(
+        object.get("model").and_then(Value::as_str),
+        Some("gpt-6-luna" | "gpt-6.1-terra" | "gpt-6.2-sol")
+    ) {
+        return Err("Choose a supported OpenAI model in Settings.".into());
+    }
+    if let Some(tools) = object.get("tools") {
+        let search_only = tools.as_array().is_some_and(|items| {
+            items
+                .iter()
+                .all(|item| item.get("type").and_then(Value::as_str) == Some("web_search"))
+        });
+        if !search_only {
+            return Err("Unsupported AI tool.".into());
+        }
+    }
     if endpoint == "responses" {
+        if !matches!(
+            object
+                .get("reasoning")
+                .and_then(|value| value.get("effort"))
+                .and_then(Value::as_str),
+            Some("low" | "medium" | "high")
+        ) {
+            return Err("Choose a supported thinking level in Settings.".into());
+        }
         object.insert("store".into(), json!(false));
         object.insert("stream".into(), json!(true));
     } else {
@@ -470,7 +503,7 @@ mod tests {
     fn request_policy() {
         let body = prepare(
             "responses",
-            json!({"store":true,"stream":false,"tools":[{"type":"web_search"}]}),
+            json!({"model":"gpt-6-luna","reasoning":{"effort":"high"},"store":true,"stream":false,"tools":[{"type":"web_search"}]}),
         )
         .unwrap();
         assert_eq!(body["store"], false);
@@ -478,12 +511,18 @@ mod tests {
         assert_eq!(body["tools"][0]["type"], "web_search");
         let compact = prepare(
             "responses/compact",
-            json!({"store":true,"stream":true,"input":[]}),
+            json!({"model":"gpt-6.1-terra","store":true,"stream":true,"input":[]}),
         )
         .unwrap();
         assert!(compact.get("store").is_none());
         assert!(compact.get("stream").is_none());
         assert!(prepare("../other", json!({})).is_err());
+        assert!(prepare(
+            "responses",
+            json!({"model":"gpt-6.2-sol","reasoning":{"effort":"max"}})
+        )
+        .is_err());
+        assert!(prepare("responses", json!({"model":"gpt-6.2-sol","reasoning":{"effort":"low"},"tools":[{"type":"computer_use"}]})).is_err());
     }
     #[test]
     fn sse_fragmentation_and_citations() {
