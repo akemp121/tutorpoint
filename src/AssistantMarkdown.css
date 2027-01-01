@@ -1,0 +1,5 @@
+.assistant-markdown { min-width: 0; overflow-wrap: anywhere; }
+.assistant-markdown pre, .assistant-markdown-table { max-width: 100%; overflow-x: auto; }
+.assistant-markdown pre { overflow-wrap: normal; }
+.assistant-markdown table { border-collapse: collapse; }
+.assistant-markdown th, .assistant-markdown td { border: 1px solid currentColor; padding: 0.25em 0.5em; }
