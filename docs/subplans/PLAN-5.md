@@ -10,11 +10,6 @@ Draft for discussion. Items are proposed scope, not implementation decisions; op
 6. [ ] Preserve existing BYOK, selected model and thinking level, web search, citations, manual screenshot attachments, context compaction, and request lifecycle guarantees. Answer basic questions during a step inline in the conversation, retaining the current step without automatically advancing; the user decides when to return to it. While the answer generates, allow back/forward review but disable Done until it settles. If such a question fails or is stopped, restore its draft under existing recovery rules and leave the guidance and progress unchanged. If the user requests a different task while a plan is active, explain that mid-task changes are not yet supported, keep the plan intact, and offer starting a new project. Defer reliable plan revision and screen-grounded diagnosis to milestone 6. Keep the user as the sole operator of the target application. Do not add continuous capture, automatic screen checks, or claim screen-grounded verification in this milestone.
 7. [ ] Add focused frontend and native tests as appropriate, without requiring paid API calls. Cover clarification, adaptive guidance, navigation boundaries, task completion, restored state, legacy projects, malformed responses, interrupted requests, and independent background projects; exercise the narrow overlay and accessibility with mocked interactions. Record any remaining live Windows and model-quality verification separately.
 
-## Open decisions
-
-- Implementation should resolve presentation details without exposing internal structured data or asking the user about minor edge cases.
-- What are the expected behavior and recovery when generated structure is invalid, a request fails, or a task is marked complete by mistake?
-
 ## Boundaries and existing context
 
 - Milestone 4 delivered BYOK conversation, streaming, project persistence, attachments, search, and compaction; its live Windows and OpenAI follow-ups remain open in `docs/subplans/PLAN-4.md`.
