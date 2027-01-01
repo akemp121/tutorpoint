@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { AiOptions } from "./openAiPreferences";
+import { DismissibleError } from "./DismissibleError";
 
 export function OpenAiSettings({ options, onChange }: { options: AiOptions; onChange: (s: AiOptions) => void }) {
   const [configured, setConfigured] = useState<boolean | null>(null);
@@ -54,7 +55,7 @@ export function OpenAiSettings({ options, onChange }: { options: AiOptions; onCh
       {configured && <button type="button" disabled={busy} onClick={removeKey}>Remove key</button>}
     </form>
     <p>Removing the local key does not revoke it with OpenAI.</p>
-    {error && <p role="alert">{error}</p>}
+    {error && <DismissibleError message={error} onDismiss={() => setError("")} />}
     <label>Model <select value={options.model} onChange={event => onChange({ ...options, model: event.target.value as AiOptions["model"] })}>
       <option value="gpt-6-luna">GPT-6 Luna</option><option value="gpt-6.1-terra">GPT-6.1 Terra</option><option value="gpt-6.2-sol">GPT-6.2 Sol</option>
     </select></label>

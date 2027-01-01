@@ -1,0 +1,3 @@
+.dismissible-error { display: flex; align-items: flex-start; gap: 6px; }
+.dismissible-error .dismissible-error__close.dismissible-error__close { flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+.dismissible-error__close:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
