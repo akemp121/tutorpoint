@@ -29,9 +29,10 @@ fn main() {
     tauri::Builder::default()
         .manage(openai::Requests::default())
         .invoke_handler(tauri::generate_handler![
-            openai::credential_status,
-            openai::credential_set,
-            openai::credential_delete,
+            openai::ai_key_status,
+            openai::ai_set_key,
+            openai::ai_remove_key,
+            openai::open_citation,
             openai::openai_start,
             openai::openai_cancel,
             projects::read_projects,

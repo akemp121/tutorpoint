@@ -1,7 +1,7 @@
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Mutex};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
 use tauri::{Emitter, Manager};
 use tokio::sync::oneshot;
 
@@ -105,16 +105,125 @@ mod credentials {
 }
 
 #[tauri::command]
-pub fn credential_status() -> Result<bool, String> {
+pub fn ai_key_status() -> Result<bool, String> {
     Ok(credentials::read()?.is_some())
 }
 #[tauri::command]
-pub fn credential_set(key: String) -> Result<(), String> {
+pub fn ai_set_key(key: String) -> Result<(), String> {
     credentials::set(&key)
 }
 #[tauri::command]
-pub fn credential_delete() -> Result<(), String> {
+pub fn ai_remove_key() -> Result<(), String> {
     credentials::delete()
+}
+
+fn citation_url(url: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|_| "Invalid citation URL.")?;
+    let authority = url
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '\\', '?', '#']).next().unwrap_or(""));
+    if url.chars().any(char::is_control)
+        || authority.map_or(true, |value| value.contains('@'))
+        || !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("Invalid citation URL.".into());
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+pub fn open_citation(url: String) -> Result<(), String> {
+    let url = citation_url(&url)?;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let wide: Vec<u16> = url.as_str().encode_utf16().chain(Some(0)).collect();
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (result as isize) <= 32 {
+            return Err("Unable to open citation.".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        Err("Opening citations is only supported on Windows.".into())
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct SafeError {
+    code: &'static str,
+    message: &'static str,
+}
+impl SafeError {
+    fn new(code: &'static str, message: &'static str) -> Self {
+        Self { code, message }
+    }
+}
+
+fn classify_error(status: Option<u16>, error: &Value) -> SafeError {
+    let code = error.get("code").and_then(Value::as_str).unwrap_or("");
+    let kind = error.get("type").and_then(Value::as_str).unwrap_or("");
+    let param = error.get("param").and_then(Value::as_str).unwrap_or("");
+    match (code, kind, param, status) {
+        ("insufficient_quota", _, _, _) | (_, "insufficient_quota", _, _) => SafeError::new(
+            "quota",
+            "OpenAI quota is exhausted. Check billing and usage.",
+        ),
+        ("model_not_found" | "model_not_available", _, _, _) => SafeError::new(
+            "model_unavailable",
+            "The selected model is unavailable or inaccessible.",
+        ),
+        ("context_length_exceeded", _, _, _) => SafeError::new(
+            "context_length_exceeded",
+            "The conversation exceeds the model context limit.",
+        ),
+        (
+            "image_too_large"
+            | "image_too_small"
+            | "image_size_exceeded"
+            | "too_many_images"
+            | "image_count_exceeded",
+            _,
+            _,
+            _,
+        ) => SafeError::new(
+            "image_limit",
+            "The image size or count exceeds the allowed limit.",
+        ),
+        (_, _, "reasoning.effort", _) => SafeError::new(
+            "unsupported_reasoning_effort",
+            "The selected reasoning effort is not supported.",
+        ),
+        (_, _, _, Some(401 | 403)) => SafeError::new(
+            "auth",
+            "OpenAI authentication or access failed. Check your API key and permissions.",
+        ),
+        (_, _, _, Some(429)) | ("rate_limit_exceeded", _, _, _) => {
+            SafeError::new("rate_limit", "OpenAI rate limit reached. Try again later.")
+        }
+        (_, _, _, Some(413)) => SafeError::new(
+            "image_limit",
+            "The request is too large. Try fewer or smaller images.",
+        ),
+        _ => SafeError::new(
+            "provider_error",
+            "OpenAI could not complete the request. Check your settings and try again.",
+        ),
+    }
 }
 
 fn prepare(endpoint: &str, mut body: Value) -> Result<Value, String> {
@@ -195,43 +304,90 @@ async fn send(
     endpoint: &str,
     body: Value,
     key: String,
-) -> Result<(), String> {
-    let response = reqwest::Client::new()
+) -> Result<(), SafeError> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|_| SafeError::new("transport", "Unable to initialize the OpenAI connection."))?;
+    let response = client
         .post(format!("https://api.openai.com/v1/{endpoint}"))
         .bearer_auth(key)
         .json(&body)
         .send()
         .await
-        .map_err(|_| "Unable to connect to OpenAI. Check your connection.".to_owned())?;
+        .map_err(|_| {
+            SafeError::new(
+                "transport",
+                "Unable to connect to OpenAI or the request timed out.",
+            )
+        })?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!(
-            "OpenAI request failed (HTTP {}). Check your key, model access, limits, and settings.",
-            status.as_u16()
+        let data: Value = response.json().await.unwrap_or(Value::Null);
+        return Err(classify_error(
+            Some(status.as_u16()),
+            data.get("error").unwrap_or(&Value::Null),
         ));
     }
     if endpoint == "responses/compact" {
-        let data: Value = response
-            .json()
-            .await
-            .map_err(|_| "Invalid compaction response from OpenAI.".to_owned())?;
+        let data: Value = response.json().await.map_err(|_| {
+            SafeError::new(
+                "invalid_response",
+                "Invalid compaction response from OpenAI.",
+            )
+        })?;
+        if let Some(error) = data.get("error").filter(|v| !v.is_null()) {
+            return Err(classify_error(None, error));
+        }
         emit(app, id, "event", data);
         return Ok(());
     }
     let mut stream = response.bytes_stream();
     let mut parser = SseParser::default();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| "OpenAI response stream was interrupted.".to_owned())?;
-        for data in parser.push(&chunk)? {
+        let chunk = chunk.map_err(|_| {
+            SafeError::new(
+                "transport",
+                "OpenAI response stream was interrupted or timed out.",
+            )
+        })?;
+        for data in parser
+            .push(&chunk)
+            .map_err(|_| SafeError::new("invalid_response", "Invalid OpenAI stream encoding."))?
+        {
             if data == "[DONE]" {
                 return Ok(());
             }
             let event: Value = serde_json::from_str(&data)
-                .map_err(|_| "Invalid OpenAI stream event.".to_owned())?;
-            emit(app, id, "event", event);
+                .map_err(|_| SafeError::new("invalid_response", "Invalid OpenAI stream event."))?;
+            match event.get("type").and_then(Value::as_str) {
+                Some("error") => return Err(classify_error(None, &event)),
+                Some("response.failed") => {
+                    return Err(classify_error(
+                        None,
+                        event.pointer("/response/error").unwrap_or(&Value::Null),
+                    ))
+                }
+                Some("response.incomplete") => {
+                    return Err(SafeError::new(
+                        "response_incomplete",
+                        "OpenAI could not complete the response.",
+                    ))
+                }
+                Some("response.completed") => {
+                    emit(app, id, "event", event);
+                    return Ok(());
+                }
+                _ => emit(app, id, "event", event),
+            }
         }
     }
-    Err("OpenAI response stream ended unexpectedly.".into())
+    Err(SafeError::new(
+        "transport",
+        "OpenAI response stream ended unexpectedly.",
+    ))
 }
 
 #[derive(Default)]
@@ -267,6 +423,49 @@ impl SseParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn safe_errors_and_citation_urls() {
+        assert_eq!(
+            classify_error(
+                Some(429),
+                &json!({"code":"insufficient_quota", "message":"secret"})
+            )
+            .code,
+            "quota"
+        );
+        assert_eq!(classify_error(Some(429), &json!({})).code, "rate_limit");
+        assert_eq!(
+            classify_error(Some(400), &json!({"param":"reasoning.effort"})).code,
+            "unsupported_reasoning_effort"
+        );
+        assert_eq!(
+            classify_error(Some(400), &json!({"code":"context_length_exceeded"})).code,
+            "context_length_exceeded"
+        );
+        assert_eq!(
+            classify_error(Some(404), &json!({"code":"model_not_found"})).code,
+            "model_unavailable"
+        );
+        assert_eq!(
+            classify_error(Some(400), &json!({"code":"too_many_images"})).code,
+            "image_limit"
+        );
+        assert!(
+            !serde_json::to_string(&classify_error(None, &json!({"message":"secret"})))
+                .unwrap()
+                .contains("secret")
+        );
+        assert!(citation_url("https://example.com/path?q=1").is_ok());
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://user:pass@example.com",
+            "https://user@example.com",
+            "https://@example.com",
+        ] {
+            assert!(citation_url(url).is_err(), "{url}");
+        }
+    }
     #[test]
     fn request_policy() {
         let body = prepare(
