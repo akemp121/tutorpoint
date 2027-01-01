@@ -32,6 +32,32 @@ test("first response promotes a pending project without stealing background sele
   assert.deepEqual(state.projects[0].prompts[0].response, { status: "streaming", text: "partial" });
 });
 
+test("hidden tutoring output creates a new tutoring project without exposing a partial plan", () => {
+  const initial = project.beginTurn(blank(), null, "one", prompt("task"));
+  const started = project.updateTurn(initial, "one", "", undefined, true);
+  assert.deepEqual(started.projects[0].tutoring, { plans: [], activePlan: null });
+  assert.equal(started.projects[0].prompts[0].response.text, "");
+  const answer = { text: "Overview", citations: [], context: [], tutoring: {
+    kind: "plan", mode: "new", overview: "Overview", steps: ["First", "Second"],
+  } };
+  const completed = project.updateTurn(started, "one", answer.text, { answer, model: "test" });
+  assert.equal(completed.projects[0].tutoring.plans[0].groups[0].promptIndex, 0);
+  const pendingQuestion = project.beginTurn(completed, "one", "one", prompt("why?"));
+  const interrupted = project.updateTurn(pendingQuestion, "one", "Because", { error: "Stopped" });
+  assert.deepEqual(interrupted.projects[0].tutoring, completed.projects[0].tutoring);
+  assert.equal(interrupted.projects[0].draft, "why?");
+  assert.deepEqual(interrupted.projects[0].prompts[1].response, { status: "interrupted", text: "Because", error: "Stopped" });
+});
+
+test("legacy projects remain conversation-only after another completed response", () => {
+  const initial = { ...blank(), projects: [{ id: "legacy", name: "Legacy", prompts: [prompt("old")], draft: "new" }] };
+  const started = project.beginTurn(initial, "legacy", "legacy", prompt("new"));
+  const answer = { text: "Answer", citations: [], context: [] };
+  const completed = project.updateTurn(started, "legacy", answer.text, { answer, model: "test" });
+  assert.equal(completed.projects[0].tutoring, undefined);
+  assert.equal(completed.projects[0].prompts[1].response.text, "Answer");
+});
+
 test("failed first request is editable and interrupted streaming restores its prompt and attachments", () => {
   const image = screenshot("image");
   let state = project.beginTurn(blank(), null, "one", prompt("question", [image]));

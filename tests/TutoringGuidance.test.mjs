@@ -31,6 +31,18 @@ test('earlier steps and busy guidance cannot be marked done; completion survives
   assert.equal(render({ viewedIndex: 2, presentedCount: 2 }), '');
 });
 
+test('completion can be reviewed even for a one-step plan', () => {
+  const props = { steps: [{ text: 'Only instruction' }], presentedCount: 1, completed: true };
+  const completed = render({ ...props, viewedIndex: 1 });
+  assert.match(completed, /Task completed/);
+  assert.doesNotMatch(completed, /Only instruction|tutoring-done/);
+  assert.doesNotMatch(completed, /aria-label="Previous step" disabled/);
+  const review = render({ ...props, viewedIndex: 0 });
+  assert.match(review, /Task completed/);
+  assert.match(review, /Only instruction/);
+  assert.match(review, /aria-label="Return to completion"/);
+});
+
 test('historical plans include overview and presented steps but never future instructions', () => {
   const html = renderToStaticMarkup(React.createElement(HistoricalTutoringPlan, { overview: 'An **overview**', steps, presentedCount: 2, completed: true }));
   assert.match(html, /<details/);
