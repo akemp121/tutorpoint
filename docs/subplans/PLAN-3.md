@@ -26,9 +26,9 @@ Implemented the Windows capture, settings, storage, and screenshot UI. AI-trigge
 
 ### Follow-up polish
 
-- [ ] Reduce screenshot thumbnails to roughly two-thirds of their current size in the draft and submitted history. Use about 42 px for the current 62 px width, keeping draft thumbnails square and leaving the expanded viewer size unchanged.
-- [ ] Replace the draft remove button’s text glyph with a centered SVG ×. Center the circular button on the thumbnail’s top-right corner so one-quarter overlaps the image. Reserve enough space in the scrollable gallery to avoid clipping the button or focus ring. Keep it visible when the pointer moves from the thumbnail onto the button, and preserve keyboard and touch access.
-- [ ] Use the same centered SVG × in the expanded viewer’s close button. Keep its position above and to the right of the image and preserve Escape dismissal and focus return.
-- [ ] Give Settings and Projects matching circular Back buttons styled like Send. Center a left-arrow SVG and share the circular icon-button styling without sharing Send’s absolute positioning or changing navigation behavior. Verify hover, focus, and contrast in both views.
+- [x] Reduce screenshot thumbnails to roughly two-thirds of their current size in the draft and submitted history. Use about 42 px for the current 62 px width, keeping draft thumbnails square and leaving the expanded viewer size unchanged.
+- [x] Replace the draft remove button’s text glyph with a centered SVG ×. Center the circular button on the thumbnail’s top-right corner so one-quarter overlaps the image. Reserve enough space in the scrollable gallery to avoid clipping the button or focus ring. Keep it visible when the pointer moves from the thumbnail onto the button, and preserve keyboard and touch access.
+- [x] Use the same centered SVG × in the expanded viewer’s close button. Keep its position above and to the right of the image and preserve Escape dismissal and focus return.
+- [x] Give Settings and Projects matching circular Back buttons styled like Send. Center a left-arrow SVG and share the circular icon-button styling without sharing Send’s absolute positioning or changing navigation behavior. Verify hover, focus, and contrast in both views.
 
 Later milestones own AI requests (4), step-by-step guidance and Done navigation (5), and screen-grounded verification and guidance revision (6). Connect the capture and checkpoint primitives at those milestones without adding placeholder AI behavior here.

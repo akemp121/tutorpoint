@@ -11,25 +11,30 @@ test("draft thumbnails hide the boundary and expose removal for keyboard and tou
   assert.match(app, /aria-label=\{`Remove screenshot \$\{index \+ 1\}`\}/);
   assert.match(css, /\.draft-capture:focus-within \.remove-capture/);
   assert.match(css, /@media \(hover: none\) \{ \.remove-capture \{ opacity: 1;/);
-  assert.match(css, /width: 62px; height: 62px; border-radius: 6px/);
+  assert.match(css, /\.submitted-captures button \{[^}]*width: 42px; height: 31px/);
+  assert.match(css, /\.draft-capture > button:first-child \{ height: 42px; border-radius: 6px/);
+  assert.match(css, /\.remove-capture \{[^}]*right: 0; top: 0; transform: translate\(50%, -50%\)/);
+  assert.match(app, /className="round-icon remove-capture"[^\n]+><CloseIcon \/><\/button>/);
 });
 
 test("viewer supports keyboard dismissal and restores the invoking thumbnail", async () => {
   const [app, css] = await Promise.all([read("../src/main.tsx"), read("../src/style.css")]);
   assert.match(app, /event\.key === "Escape".*closeViewer\(\)/);
   assert.match(app, /viewerTrigger\.current\?\.focus\(\)/);
-  assert.match(app, /aria-label="Close screenshot viewer"/);
+  assert.match(app, /aria-label="Close screenshot viewer"[^>]*><CloseIcon \/>/);
   assert.doesNotMatch(app, /Images do not restore or control/);
   assert.match(css, /max-height: calc\(100vh - 68px\); object-fit: contain/);
 });
 
-test("pinned chrome and inner scroll panes remain separated, and send uses an SVG", async () => {
+test("pinned chrome and inner scroll panes remain separated; Send and Back share icon styling", async () => {
   const [app, css] = await Promise.all([read("../src/main.tsx"), read("../src/style.css")]);
   assert.match(app, /project-heading[\s\S]*?<h1>Settings<\/h1>[\s\S]*?className="settings-content"/);
   assert.match(css, /\.settings-content \{[^}]*min-height: 0; overflow-y: auto/);
   assert.match(css, /\.project-items \{[^}]*overflow-y: auto/);
   assert.match(css, /\.conversation \{[^}]*overflow-y: auto/);
   assert.match(css, /html, body, #root \{ overflow: hidden/);
-  assert.match(app, /className="send"[^>]*><svg/);
+  assert.match(app, /className="round-icon action-icon send"[^>]*><ArrowIcon \/>/);
+  assert.equal([...app.matchAll(/className="round-icon action-icon" aria-label="Back"[^\n]+><ArrowIcon direction="left" \/><\/button>/g)].length, 2);
+  assert.match(css, /\.round-icon \{ display: grid; place-items: center/);
   assert.match(app, /event\.key === "Enter" && !event\.shiftKey/);
 });
