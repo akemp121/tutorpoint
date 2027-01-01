@@ -169,7 +169,13 @@ mod native {
     use tauri::Manager;
     use windows_sys::Win32::{
         Foundation::{LPARAM, RECT},
-        Graphics::{Dwm::DwmFlush, Gdi::*},
+        Graphics::{
+            Dwm::{
+                DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_CLOAKED,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+            },
+            Gdi::*,
+        },
         UI::{
             HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
             WindowsAndMessaging::{
@@ -417,23 +423,51 @@ mod native {
         .map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())
     }
-    // Called on the window-owning thread; ShowWindow's return value is the
-    // previous visibility, not a success indicator.
-    fn restore_windows(windows: &[isize]) -> Result<(), String> {
+    struct SuppressedWindow {
+        handle: isize,
+        transitions: i32,
+        cloaked: bool,
+    }
+
+    // Called on the window-owning thread. Restore visibility before re-enabling transitions.
+    fn restore_windows(windows: &[SuppressedWindow]) -> Result<(), String> {
         let mut failed = false;
-        for &handle in windows {
-            let hwnd = handle as windows_sys::Win32::Foundation::HWND;
+        for window in windows.iter().rev() {
+            let hwnd = window.handle as windows_sys::Win32::Foundation::HWND;
             unsafe {
-                if IsWindow(hwnd) != 0 {
+                if IsWindow(hwnd) == 0 {
+                    continue;
+                }
+                if window.cloaked {
+                    let value = 0i32;
+                    if DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_CLOAK as u32,
+                        (&value as *const i32).cast(),
+                        size_of::<i32>() as u32,
+                    ) < 0
+                    {
+                        failed = true;
+                    }
+                } else {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     if IsWindowVisible(hwnd) == 0 {
                         failed = true;
                     }
                 }
+                if DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                    (&window.transitions as *const i32).cast(),
+                    size_of::<i32>() as u32,
+                ) < 0
+                {
+                    failed = true;
+                }
             }
         }
         if failed {
-            Err("Unable to show application window".into())
+            Err("Unable to restore application window state".into())
         } else {
             Ok(())
         }
@@ -485,31 +519,77 @@ mod native {
             if !topology_unchanged()? {
                 return Ok(None);
             }
-            // GDI capture exclusion is not reliable across Windows configurations. Hide
-            // visible app windows only for readback, after the picker has been removed.
+            // Suppress only during readback, leaving the picker and window identity intact.
             let app2 = app.clone();
-            let hidden = on_main(&app, move || -> Result<Vec<isize>, String> {
+            let hidden = on_main(&app, move || -> Result<Vec<SuppressedWindow>, String> {
                 let mut hidden = Vec::new();
-                for window in app2.webview_windows().into_values() {
-                    let hwnd = match window.hwnd() {
-                        Ok(hwnd) => hwnd.0 as windows_sys::Win32::Foundation::HWND,
-                        Err(e) => {
-                            restore_windows(&hidden)?;
-                            return Err(e.to_string());
-                        }
-                    };
-                    unsafe {
-                        // Minimized windows have no desktop pixels to suppress; leave their
-                        // state untouched rather than restoring them as normal windows.
-                        if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
-                            ShowWindow(hwnd, SW_HIDE);
-                            hidden.push(hwnd as isize);
-                            if IsWindowVisible(hwnd) != 0 {
-                                restore_windows(&hidden)?;
-                                return Err("Unable to hide application window".into());
+                let result = (|| -> Result<(), String> {
+                    for window in app2.webview_windows().into_values() {
+                        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0
+                            as windows_sys::Win32::Foundation::HWND;
+                        unsafe {
+                            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                                continue;
+                            }
+                            let mut already_cloaked = 0i32;
+                            if DwmGetWindowAttribute(
+                                hwnd,
+                                DWMWA_CLOAKED as u32,
+                                (&mut already_cloaked as *mut i32).cast(),
+                                size_of::<i32>() as u32,
+                            ) < 0
+                            {
+                                return Err("Unable to query application window cloak state".into());
+                            }
+                            if already_cloaked != 0 {
+                                continue;
+                            }
+                            let mut transitions = 0i32;
+                            if DwmGetWindowAttribute(
+                                hwnd,
+                                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                                (&mut transitions as *mut i32).cast(),
+                                size_of::<i32>() as u32,
+                            ) < 0
+                            {
+                                return Err("Unable to query application window transitions".into());
+                            }
+                            let disabled = 1i32;
+                            if DwmSetWindowAttribute(
+                                hwnd,
+                                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                                (&disabled as *const i32).cast(),
+                                size_of::<i32>() as u32,
+                            ) < 0
+                            {
+                                return Err(
+                                    "Unable to disable application window transitions".into()
+                                );
+                            }
+                            let cloaked = DwmSetWindowAttribute(
+                                hwnd,
+                                DWMWA_CLOAK as u32,
+                                (&disabled as *const i32).cast(),
+                                size_of::<i32>() as u32,
+                            ) >= 0;
+                            hidden.push(SuppressedWindow {
+                                handle: hwnd as isize,
+                                transitions,
+                                cloaked,
+                            });
+                            if !cloaked {
+                                ShowWindow(hwnd, SW_HIDE);
+                                if IsWindowVisible(hwnd) != 0 {
+                                    return Err("Unable to hide application window".into());
+                                }
                             }
                         }
                     }
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    restore_windows(&hidden)?;
+                    return Err(error);
                 }
                 Ok(hidden)
             })??;
@@ -517,6 +597,11 @@ mod native {
                 || {
                     if unsafe { DwmFlush() } < 0 {
                         return Err("Could not synchronize windows before capture".into());
+                    }
+                    // DwmFlush alone can precede the desktop frame reflecting suppression.
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if unsafe { DwmFlush() } < 0 {
+                        return Err("Could not synchronize hidden desktop before capture".into());
                     }
                     capture(desktop, &enabled)
                 },
