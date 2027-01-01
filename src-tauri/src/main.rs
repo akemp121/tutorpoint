@@ -25,6 +25,27 @@ async fn select_capture_region(
     .map(Some)
 }
 
+#[tauri::command]
+async fn automatic_capture(
+    app: tauri::AppHandle,
+    project_id: Option<String>,
+    disabled_monitor_ids: Vec<String>,
+) -> Result<Option<projects::CaptureMetadata>, String> {
+    let Some(image) = screen_capture::automatic_capture(app.clone(), disabled_monitor_ids).await?
+    else {
+        return Ok(None);
+    };
+    projects::save_capture(
+        &app,
+        project_id.as_deref(),
+        &image.png,
+        image.width,
+        image.height,
+        image.region,
+    )
+    .map(Some)
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(openai::Requests::default())
@@ -38,8 +59,10 @@ fn main() {
             projects::read_projects,
             projects::write_projects,
             projects::read_capture,
+            projects::copy_capture_to_blank,
             screen_capture::list_capture_monitors,
             select_capture_region,
+            automatic_capture,
         ])
         .plugin(
             tauri_plugin_window_state::Builder::default()

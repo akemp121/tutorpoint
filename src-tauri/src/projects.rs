@@ -355,14 +355,13 @@ fn save_capture_at(
     );
     let path = capture_path(root, project_id, &id)?;
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    let result = (|| -> std::io::Result<()> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        f.write_all(png)?;
-        f.sync_all()
-    })();
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    let result = f.write_all(png).and_then(|_| f.sync_all());
+    drop(f);
     if let Err(e) = result {
         let _ = fs::remove_file(&path);
         return Err(e.to_string());
@@ -386,6 +385,54 @@ pub fn read_capture(
     fs::read(capture_path(&root, project_id.as_deref(), &id)?)
         .map(tauri::ipc::Response::new)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn copy_capture_to_blank(
+    app: AppHandle,
+    project_id: String,
+    id: String,
+) -> Result<String, String> {
+    let _guard = STORE_LOCK.lock().map_err(|e| e.to_string())?;
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    initialize(&root)?;
+    copy_capture_to_blank_at(&root, &project_id, &id)
+}
+
+fn copy_capture_to_blank_at(root: &Path, project_id: &str, id: &str) -> Result<String, String> {
+    let source = capture_path(root, Some(project_id), id)?;
+    let data = fs::read_to_string(root.join("projects.json")).map_err(|e| e.to_string())?;
+    let state: Value = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+    let attachment = state
+        .get("projects")
+        .and_then(Value::as_array)
+        .and_then(|projects| {
+            projects
+                .iter()
+                .find(|p| p.get("id").and_then(Value::as_str) == Some(project_id))
+        })
+        .and_then(|project| project.get("prompts"))
+        .and_then(Value::as_array)
+        .and_then(|prompts| {
+            prompts
+                .iter()
+                .filter_map(|p| p.get("attachments").and_then(Value::as_array))
+                .flatten()
+                .find(|a| a.get("id").and_then(Value::as_str) == Some(id))
+        })
+        .ok_or("Capture is not a retained project prompt attachment")?;
+    let metadata: CaptureMetadata =
+        serde_json::from_value(attachment.clone()).map_err(|e| e.to_string())?;
+    let png = fs::read(source).map_err(|e| e.to_string())?;
+    save_capture_at(
+        root,
+        None,
+        &png,
+        metadata.width,
+        metadata.height,
+        metadata.region,
+    )
+    .map(|capture| capture.id)
 }
 
 fn scope_exists(state: &Value, id: &str) -> bool {
@@ -606,6 +653,34 @@ mod tests {
             name,
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn copy_capture_to_blank_preserves_retained_source_and_rejects_other_captures() {
+        let root = test_root("copy-to-blank");
+        let _ = fs::remove_dir_all(&root);
+        let path = root.join("projects.json");
+        let png = b"\x89PNG\r\n\x1a\nexample";
+        let capture = save_capture_at(&root, Some("one"), png, 100, 80, None).unwrap();
+        let draft = save_capture_at(&root, Some("one"), png, 100, 80, None).unwrap();
+        let state = serde_json::json!({"projects":[{"id":"one", "prompts":[{"attachments":[capture]}], "draftAttachments":[draft]}]});
+        write_projects_at(&path, &state.to_string()).unwrap();
+        let new_id = copy_capture_to_blank_at(&root, "one", &capture.id).unwrap();
+        assert_ne!(new_id, capture.id);
+        assert_eq!(
+            fs::read(capture_path(&root, None, &new_id).unwrap()).unwrap(),
+            png
+        );
+        assert_eq!(
+            fs::read(capture_path(&root, Some("one"), &capture.id).unwrap()).unwrap(),
+            png
+        );
+        assert!(copy_capture_to_blank_at(&root, "one", &draft.id).is_err());
+        assert!(copy_capture_to_blank_at(&root, "other", &capture.id).is_err());
+        assert!(copy_capture_to_blank_at(&root, "../one", &capture.id).is_err());
+        fs::remove_file(capture_path(&root, Some("one"), &capture.id).unwrap()).unwrap();
+        assert!(copy_capture_to_blank_at(&root, "one", &capture.id).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
