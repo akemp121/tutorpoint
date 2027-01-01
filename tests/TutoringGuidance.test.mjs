@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
+
+const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
+const { TutoringGuidance, HistoricalTutoringPlan } = await server.ssrLoadModule('/src/TutoringGuidance.tsx');
+test.after(() => server.close());
+const steps = [{ text: '**First**' }, { text: 'Second' }, { text: 'Secret future' }];
+const render = props => renderToStaticMarkup(React.createElement(TutoringGuidance, { steps, viewedIndex: 0, presentedCount: 1, completed: false, onViewStep() {}, onDone() {}, ...props }));
+
+test('shows only the current step and accessible navigation boundaries', () => {
+  const html = render({});
+  assert.match(html, /Step 1 of 3/);
+  assert.match(html, /<strong>First<\/strong>/);
+  assert.doesNotMatch(html, /Second|Secret future/);
+  assert.match(html, /aria-label="Previous step" disabled/);
+  assert.match(html, /aria-label="Next presented step" disabled/);
+  assert.doesNotMatch(html, /class="tutoring-done" disabled/);
+});
+
+test('earlier steps and busy guidance cannot be marked done; completion survives review', () => {
+  const earlier = render({ presentedCount: 2 });
+  assert.match(earlier, /class="tutoring-done" disabled/);
+  assert.doesNotMatch(earlier, /aria-label="Next presented step" disabled/);
+  assert.match(render({ doneDisabled: true }), /class="tutoring-done" disabled/);
+  const completed = render({ completed: true, presentedCount: 2 });
+  assert.match(completed, /✓.*Task completed/);
+  assert.match(completed, /class="tutoring-done" disabled/);
+  assert.equal(render({ viewedIndex: 2, presentedCount: 2 }), '');
+});
+
+test('historical plans include overview and presented steps but never future instructions', () => {
+  const html = renderToStaticMarkup(React.createElement(HistoricalTutoringPlan, { overview: 'An **overview**', steps, presentedCount: 2, completed: true }));
+  assert.match(html, /<details/);
+  assert.match(html, /<strong>overview<\/strong>/);
+  assert.match(html, /First/);
+  assert.match(html, /Second/);
+  assert.doesNotMatch(html, /Secret future/);
+  assert.match(html, /✓ Completed/);
+});
