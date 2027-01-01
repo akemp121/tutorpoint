@@ -131,9 +131,9 @@ test("full image references retain manual order and become request image fields"
   const item = conversation.makeUserItem("explain", images);
   assert.deepEqual(item.content, [
     { type: "input_text", text: "explain" },
-    { type: "input_text", text: "Screenshot 1: full enabled desktop; the outlined area marks my focus." },
+    { type: "input_text", text: "Screenshot 1 (captureId: second): full enabled desktop; the outlined area marks my focus." },
     { type: "input_image", captureId: "second", detail: "high" },
-    { type: "input_text", text: "Screenshot 2: full enabled desktop." },
+    { type: "input_text", text: "Screenshot 2 (captureId: first): full enabled desktop." },
     { type: "input_image", captureId: "first", detail: "high" },
   ]);
   assert.deepEqual([...conversation.usedCaptureIds([item])], ["second", "first"]);
