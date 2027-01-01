@@ -32,6 +32,21 @@ test("first response promotes a pending project without stealing background sele
   assert.deepEqual(state.projects[0].prompts[0].response, { status: "streaming", text: "partial" });
 });
 
+test("a first-turn checkpoint is promoted once; its failed draft attachment can be removed", async () => {
+  const captured = screenshot("first-check");
+  const later = { ...screenshot("later-selection"), capturedAt: 2 };
+  const request = { ...prompt("How do I do this?", [captured, later]), screenCheckCaptureId: captured.id };
+  const pending = project.beginTurn(blank(), null, "one", request);
+  const started = project.updateTurn(pending, "one", "", undefined, true).projects[0];
+  assert.deepEqual(started.screenChecks, [captured]);
+  assert.equal(started.latestScreenCaptureId, later.id);
+  assert.deepEqual(project.recordTurnEvidence(started, request).screenChecks, [captured]);
+  const interrupted = project.updateTurn(pending, "one", "", { error: "stopped" });
+  const edited = project.setComposer(interrupted, "one", p => ({ ...p, attachments: [later] }));
+  assert.equal(edited.pendingFirst[0].prompt.screenCheckCaptureId, undefined);
+  await storeModule.createProjectStore({ getItem: () => null, setItem() {} }).save(edited);
+});
+
 test("hidden tutoring output creates a new tutoring project without exposing a partial plan", () => {
   const initial = project.beginTurn(blank(), null, "one", prompt("task"));
   const started = project.updateTurn(initial, "one", "", undefined, true);

@@ -350,10 +350,10 @@ async function streamAnswerInternal(options: AiOptions, history: ContextItem[], 
         if (parsed.tutoring) tutoring.validateDirective?.(parsed.tutoring);
         answer.text = parsed.text;
         answer.tutoring = parsed.tutoring;
-        // Only the latest supplied image can be considered for a callout. Placement
-        // still requires independently verified freshness and native geometry.
-        const currentCaptures = Array.isArray(user.content) ? user.content.filter((part: ContextItem) => part?.type === "input_image" && typeof part.captureId === "string") : [];
-        answer.callout = parsed.callout?.captureId === currentCaptures[currentCaptures.length - 1]?.captureId ? parsed.callout : undefined;
+        // The app separately requires the selected checkpoint to come from this
+        // turn and verifies freshness and native geometry before placement.
+        const supplied = Array.isArray(user.content) && user.content.some((part: ContextItem) => part?.type === "input_image" && part.captureId === parsed.callout?.captureId);
+        answer.callout = supplied ? parsed.callout : undefined;
       };
       try { parse(); }
       catch {

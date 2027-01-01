@@ -15,7 +15,11 @@ export function setComposer(state: ProjectState, id: string | null, change: (pro
   const pending = state.pendingFirst?.find(entry => entry.id === id);
   if (pending) {
     if (pending.status !== "failed") return state;
-    return { ...state, pendingFirst: state.pendingFirst?.map(entry => entry.id === id ? { ...entry, prompt: change(entry.prompt) } : entry) };
+    const prompt = { ...change(pending.prompt) };
+    if (prompt.screenCheckCaptureId && !prompt.attachments?.some(item => item.id === prompt.screenCheckCaptureId)) {
+      delete prompt.screenCheckCaptureId;
+    }
+    return { ...state, pendingFirst: state.pendingFirst?.map(entry => entry.id === id ? { ...entry, prompt } : entry) };
   }
   return replaceProject(state, id, project => {
     if (project.prompts[project.prompts.length - 1]?.response?.status === "streaming") return project;
@@ -37,9 +41,9 @@ export function beginTurn(state: ProjectState, sourceId: string | null, id: stri
 export function recordTurnEvidence(project: Project, prompt: ProjectPrompt) {
   if (!project.tutoring) return project;
   const next = { ...project };
-  selectSubmittedScreenCapture(next, prompt);
   const checkpoint = prompt.attachments?.find(attachment => attachment.id === prompt.screenCheckCaptureId);
   if (checkpoint) recordScreenCheck(next, checkpoint);
+  selectSubmittedScreenCapture(next, prompt);
   return next;
 }
 

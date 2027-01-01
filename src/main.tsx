@@ -52,6 +52,24 @@ function StopIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>;
 }
 
+function DecisionDialog({ label, onDismiss, children }: { label: string; onDismiss: () => void; children: React.ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    panel.current?.focus();
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, []);
+  return <div className="dialog-backdrop"><div className="dialog decision-dialog" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1} ref={panel} onKeyDown={event => {
+    if (event.key === "Escape") { event.preventDefault(); onDismiss(); }
+    if (event.key !== "Tab") return;
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
+    if (!buttons.length) { event.preventDefault(); return; }
+    const active = buttons.findIndex(button => button === document.activeElement);
+    event.preventDefault();
+    buttons[(active < 0 ? event.shiftKey ? buttons.length - 1 : 0 : (active + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length)].focus();
+  }}>{children}</div></div>;
+}
+
 type Activity = { searching: boolean; stopping: boolean; preparing?: boolean; preview?: ProjectPrompt };
 type ScreenAnalysis = { id: string; capture: CaptureAttachment; control: AbortController; postDone: boolean };
 type FreshChoice = { reason: string; blankAtChoice: ProjectState; resolve: (value: FreshProjectDecision) => void };
@@ -560,7 +578,8 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       setCalloutCandidate(null);
     }
     const checkPrompt = check?.postDone ? "The user marked the previous step Done. Assess what is visible in the saved checkpoint and adapt the remaining guidance only if needed. Do not mark any further steps complete or add work to a completed task." : "Please check my screen and help me understand what is visible in relation to my current guidance.";
-    let prompt: ProjectPrompt = { text: check ? checkPrompt : draft, attachments: check ? [check.capture] : attachments, ...(check ? { screenCheck: true, screenCheckCaptureId: check.capture.id } : {}), submittedAt: new Date().toISOString() };
+    let prompt: ProjectPrompt = { text: check ? checkPrompt : draft, attachments: check ? [check.capture] : attachments,
+      ...(check ? { screenCheck: true, screenCheckCaptureId: check.capture.id } : pending?.prompt.screenCheckCaptureId ? { screenCheckCaptureId: pending.prompt.screenCheckCaptureId } : {}), submittedAt: new Date().toISOString() };
     let captureNotice = "";
     let onlyChecking = !!check;
     const options = aiOptions;
@@ -603,6 +622,10 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
             return true;
           }
           fromRequest(previous => replaceProject(previous, id, project => ({ ...project, declinedProjectShifts: [...new Set([...(project.declinedProjectShifts ?? []), shiftKey])].slice(-12) })));
+        }
+        if (decision.kind === "clarify_capture") {
+          onlyChecking = true;
+          captureNotice = "\n\nNo screen capture was authorized. If the user meant to request a fresh screen check, first ask them to confirm what they want checked; do not assume a fresh image exists.";
         }
         if (decision.kind === "agent_capture" || decision.kind === "user_capture") {
           onlyChecking = decision.kind === "user_capture";
@@ -833,9 +856,12 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       </div>
     </>}
     <nav className="footer" aria-label="Projects and settings"><button disabled={!state} onClick={() => { setView("projects"); setMenu(null); }}>▱ &nbsp; Projects</button><button onClick={() => { setView("settings"); void refreshMonitors(); }}>⚙ &nbsp; Settings</button><button disabled={!state} onClick={() => { update(previous => ({ ...previous, activeProjectId: null })); setView("prompt"); setMenu(null); setError(""); }}>＋ &nbsp; New Project</button></nav>
-    {runId && freshChoices[runId] && view === "prompt" && <div className="dialog-backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-label="New project suggestion"><FreshProjectSuggestion reason={freshChoices[runId].reason} hasBlankDraft={hasBlankDraft(freshChoices[runId].blankAtChoice)} onDecision={choice => freshChoices[runId]?.resolve(choice)} /></div></div>}
+    {runId && freshChoices[runId] && view === "prompt" && <DecisionDialog label="New project suggestion" onDismiss={() => freshChoices[runId]?.resolve("stay")}><FreshProjectSuggestion reason={freshChoices[runId].reason} hasBlankDraft={hasBlankDraft(freshChoices[runId].blankAtChoice)} onDecision={choice => freshChoices[runId]?.resolve(choice)} /></DecisionDialog>}
     {runId && captureChoices[runId]?.dismissed && view === "prompt" && <div role="status">Screen check permission is waiting. <button onClick={() => setCaptureChoices(previous => ({ ...previous, [runId]: { ...previous[runId], dismissed: false } }))}>Review permission</button> <button onClick={() => captureChoices[runId]?.resolve("cancel")}>Cancel pending action</button></div>}
-    {runId && captureChoices[runId] && !captureChoices[runId].dismissed && view === "prompt" && <div className="dialog-backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-label="Screen check permission"><h2>Allow a screen check?</h2><p>TutorPoint would like to capture enabled monitors once to help with this request.</p><div><button onClick={() => captureChoices[runId]?.resolve("allow")}>Allow once</button><button onClick={() => captureChoices[runId]?.resolve("decline")}>Continue without capture</button><button onClick={() => setCaptureChoices(previous => ({ ...previous, [runId]: { ...previous[runId], dismissed: true } }))}>Dismiss</button><button onClick={() => captureChoices[runId]?.resolve("cancel")}>Cancel request</button></div></div></div>}
+    {runId && captureChoices[runId] && !captureChoices[runId].dismissed && view === "prompt" && <DecisionDialog label="Screen check permission" onDismiss={() => setCaptureChoices(previous => ({ ...previous, [runId]: { ...previous[runId], dismissed: true } }))}>
+      <h2>Allow a screen check?</h2><p>TutorPoint would like to capture enabled monitors once to help with this request.</p>
+      <div className="capture-decision-actions"><button onClick={() => captureChoices[runId]?.resolve("allow")}>Allow once</button><button onClick={() => captureChoices[runId]?.resolve("decline")}>Continue without capture</button><button onClick={() => setCaptureChoices(previous => ({ ...previous, [runId]: { ...previous[runId], dismissed: true } }))}>Dismiss</button><button onClick={() => captureChoices[runId]?.resolve("cancel")}>Cancel request</button></div>
+    </DecisionDialog>}
     {viewer && <div className="dialog-backdrop"><div className="capture-viewer" role="dialog" aria-modal="true" aria-label="Screenshot viewer"><button className="round-icon" ref={viewerClose} aria-label="Close screenshot viewer" onClick={closeViewer}><CloseIcon /></button><CaptureImage attachment={viewer.attachment} projectId={viewer.projectId} onError={imageError} /></div></div>}
     {deleteProject && <div className="dialog-backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title"><h2 id="delete-title">Delete {deleteProject.name}?</h2><p>This deletion is permanent.</p><div><button onClick={() => setDeleting(null)}>Cancel</button><button onClick={() => void confirmDelete(deleteProject.id)}>Delete</button></div></div></div>}
   </main>;

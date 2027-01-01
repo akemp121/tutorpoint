@@ -85,6 +85,13 @@ button:disabled { opacity: .65; }
 .dialog { max-width: calc(100% - 32px); padding: 16px; border: 1px solid var(--secondary); border-radius: 8px; background: var(--solid-surface); }
 .dialog h2 { font-size: 18px; margin: 0; overflow-wrap: anywhere; }
 .dialog div { display: flex; justify-content: flex-end; gap: 12px; }
+.decision-dialog { max-height: calc(100% - 24px); overflow: auto; }
+.decision-dialog .capture-decision-actions { flex-wrap: wrap; gap: 8px; }
+.capture-decision-actions button, .screen-check-recovery button, .dismiss-callout { background: var(--solid-surface); border: 1px solid var(--secondary); border-radius: 5px; padding: 4px 8px; }
+.screen-check-recovery { flex: 0 0 auto; padding: 4px 10px; }
+.screen-check-recovery p { margin: 0 0 4px; font-size: .85rem; }
+.screen-check-recovery button { margin: 0 4px 2px 0; }
+.dismiss-callout { align-self: flex-end; margin: 3px 8px; }
 .settings { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 10px; overflow-y: auto; }
 .settings h2 { font-size: 16px; margin: 8px 0 0; }
 .settings > button { align-self: flex-start; text-decoration: underline; }
