@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { CaptureAttachment } from "./capture";
+import type { TutoringDirective } from "./tutoring";
+import { parseTutoring, tutoringInstructions } from "./tutoringProtocol";
 
 export interface AiOptions {
   model: string;
@@ -9,7 +11,7 @@ export interface AiOptions {
 }
 export type ContextItem = Record<string, unknown>;
 export interface Citation { url: string; title: string; startIndex?: number; endIndex?: number }
-export interface Answer { text: string; citations: Citation[]; context: ContextItem[]; inputTokens?: number }
+export interface Answer { text: string; citations: Citation[]; context: ContextItem[]; inputTokens?: number; tutoring?: TutoringDirective }
 
 type Json = Record<string, any>;
 interface TransportEvent { requestId: string; type: "event" | "done" | "error" | "cancelled"; data: Json | null }
@@ -131,7 +133,7 @@ export function aiError(error: unknown): string {
   return "TutorPoint could not complete the AI request. Please try again.";
 }
 
-export type StreamUpdate = { text: string } | { searching: boolean };
+export type StreamUpdate = { text: string } | { searching: boolean } | { preparing: true } | { started: true };
 
 export function streamPayload(options: AiOptions, input: ContextItem[], title = false) {
   return { model: options.model, input, instructions: title ? titleInstructions : tutorInstructions,
@@ -269,6 +271,16 @@ export function usedCaptureIds(items: ContextItem[]) {
 
 export async function streamAnswer(options: AiOptions, history: ContextItem[], user: ContextItem,
     images: Map<string, string>, latestUsage: number | undefined, control: TurnControl): Promise<Answer> {
+  return streamAnswerInternal(options, history, user, images, latestUsage, control);
+}
+
+export async function streamTutoringAnswer(options: AiOptions, history: ContextItem[], user: ContextItem,
+    images: Map<string, string>, latestUsage: number | undefined, control: TurnControl, context: string): Promise<Answer> {
+  return streamAnswerInternal(options, history, user, images, latestUsage, control, context);
+}
+
+async function streamAnswerInternal(options: AiOptions, history: ContextItem[], user: ContextItem,
+    images: Map<string, string>, latestUsage: number | undefined, control: TurnControl, tutoringContext?: string): Promise<Answer> {
   let prior = history;
   let compacted = false;
   const compact = async () => {
@@ -298,15 +310,48 @@ export async function streamAnswer(options: AiOptions, history: ContextItem[], u
     const items = [...prior, user];
     const input = materialize(items, images);
     validateImageBudget(input);
-    const response = await request("responses", streamPayload({ ...options, webSearch: !searchDisabled }, input), { ...control, onUpdate(update) {
+    const payload = streamPayload({ ...options, webSearch: !searchDisabled }, input);
+    if (tutoringContext !== undefined) payload.instructions += "\n\n" + tutoringInstructions + tutoringContext;
+    let started = false;
+    const tutoringControl: TurnControl = { ...control, onUpdate(update) {
       began = true;
-      if ("text" in update) streamedText = true;
+      if ("text" in update) {
+        streamedText = true;
+        if (tutoringContext !== undefined) {
+          if (!started) { started = true; control.onUpdate?.({ started: true }); }
+          return;
+        }
+      }
       control.onUpdate?.(update);
-    } });
-    const answer = readAnswer(response, items);
+    } };
+    let response = await request("responses", payload, tutoringControl);
+    let answer = readAnswer(response, items);
     if (!answer.text.trim()) {
       if (response.searchFailed) throw new SearchFailure("Web search failed and OpenAI returned no response.");
       throw new Error("OpenAI returned no response text. You can edit and try again.");
+    }
+    if (tutoringContext !== undefined) {
+      try {
+        const parsed = parseTutoring(answer.text);
+        answer.text = parsed.text;
+        answer.tutoring = parsed.tutoring;
+      } catch {
+        control.onUpdate?.({ preparing: true });
+        try {
+          const repairInput = [...input, ...(response.output ?? []), makeUserItem("Your tutoring directive was malformed. Return a valid complete response using the specified protocol; do not add commentary outside the framing.", [])];
+          validateImageBudget(repairInput);
+          response = await request("responses", { ...payload, input: repairInput }, tutoringControl);
+          answer = readAnswer(response, items);
+          if (!answer.text.trim()) throw new Error("Empty repair response.");
+          const parsed = parseTutoring(answer.text);
+          answer.text = parsed.text;
+          answer.tutoring = parsed.tutoring;
+        } catch (error) {
+          if (control.signal.aborted) throw error;
+          throw new Error("TutorPoint could not prepare valid guidance. " + aiError(error) + " Please retry.");
+        }
+      }
+      if (answer.tutoring) answer.citations = answer.citations.map(({ url, title }) => ({ url, title }));
     }
     if (response.searchFailed || attemptedSearchFallback) answer.text += "\n\nWeb search failed; this response uses the information already available.";
     // Reported usage can include the pre-compaction prefix; don't use it to force a second immediate compaction.
