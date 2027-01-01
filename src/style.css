@@ -114,7 +114,7 @@ html, body, #root { overflow: hidden; }
 .capture-viewer { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; width: max-content; max-width: calc(100% - 32px); max-height: calc(100% - 32px); }
 .capture-viewer > button { flex: none; width: 28px; height: 28px; padding: 0; border-radius: 50%; background: var(--solid-surface); font-size: 22px; line-height: 28px; }
 .capture-viewer .capture-image { min-height: 0; overflow: hidden; border-radius: 6px; }
-.capture-viewer .capture-image img { display: block; width: auto; max-width: 100%; max-height: calc(100vh - 68px); object-fit: contain; }
+.capture-viewer .capture-image img { display: block; width: auto; max-width: calc(100vw - 32px); max-height: calc(100vh - 68px); object-fit: contain; }
 .send { display: grid; place-items: center; padding: 0; }
 .send svg { width: 20px; height: 20px; }
 .send:not(:disabled):hover { filter: brightness(.85); }
