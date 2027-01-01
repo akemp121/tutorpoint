@@ -81,6 +81,16 @@ fn enabled_geometry(
     displays: &[DisplayGeometry],
     disabled: &[String],
 ) -> Result<(DesktopRect, Vec<DesktopRect>), String> {
+    // Ambiguous monitor identities or malformed bounds make topology comparisons unsafe.
+    for (index, display) in displays.iter().enumerate() {
+        if display.id.is_empty()
+            || displays[..index].iter().any(|other| other.id == display.id)
+            || display.rect.right <= display.rect.left
+            || display.rect.bottom <= display.rect.top
+        {
+            return Err("Invalid or ambiguous display geometry".into());
+        }
+    }
     let enabled: Vec<_> = displays
         .iter()
         .filter(|m| !disabled.contains(&m.id))
@@ -95,6 +105,13 @@ fn enabled_geometry(
         right: a.right.max(r.right),
         bottom: a.bottom.max(r.bottom),
     });
+    // GDI and overlay coordinates use signed dimensions, even on desktops with
+    // negative origins. Reject extents that cannot be represented without overflow.
+    if bounds.right.checked_sub(bounds.left).is_none()
+        || bounds.bottom.checked_sub(bounds.top).is_none()
+    {
+        return Err("Desktop geometry exceeds supported dimensions".into());
+    }
     Ok((bounds, enabled))
 }
 
@@ -717,6 +734,41 @@ mod tests {
         let gaps = vec![displays[0].clone(), displays[2].clone()];
         let (bounds, enabled) = enabled_geometry(&gaps, &[]).unwrap();
         assert!(selection_region(rect(1, 0, 9, 5), bounds, &enabled, &gaps, &[]).is_err());
+    }
+
+    #[test]
+    fn display_geometry_rejects_ambiguous_invalid_and_overflowing_topology() {
+        let display = |id: &str, rect| DisplayGeometry {
+            id: id.into(),
+            rect,
+        };
+        assert!(enabled_geometry(&[display("", rect(0, 0, 10, 10))], &[]).is_err());
+        assert!(enabled_geometry(
+            &[
+                display("a", rect(0, 0, 10, 10)),
+                display("a", rect(10, 0, 20, 10))
+            ],
+            &[]
+        )
+        .is_err());
+        assert!(enabled_geometry(&[display("a", rect(10, 0, 0, 10))], &[]).is_err());
+        assert!(enabled_geometry(
+            &[
+                display("a", rect(i32::MIN, 0, 0, 10)),
+                display("b", rect(0, 0, i32::MAX, 10))
+            ],
+            &[]
+        )
+        .is_err());
+        let (bounds, _) = enabled_geometry(
+            &[
+                display("a", rect(-1920, -200, 0, 880)),
+                display("b", rect(0, 0, 2560, 1440)),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(bounds, rect(-1920, -200, 2560, 1440));
     }
 
     #[test]

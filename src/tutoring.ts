@@ -3,7 +3,7 @@ export type TutoringDirective =
   | { kind: "correct"; mode: "new" | "append" };
 
 export interface TutoringGroup { promptIndex: number; overview: string; steps: string[] }
-export interface TutoringPlan { overview: string; groups: TutoringGroup[]; completed: number; viewed: number }
+export interface TutoringPlan { overview: string; groups: TutoringGroup[]; completed: number; viewed: number; revisions?: TutoringGroup[] }
 export interface TutoringState { plans: TutoringPlan[]; activePlan: number | null }
 
 export const emptyTutoring = (): TutoringState => ({ plans: [], activePlan: null });
@@ -28,6 +28,11 @@ export function validTutoring(value: unknown, promptCount = Number.MAX_SAFE_INTE
       indices.add(last);
       count += group.steps.length;
     }
+    if (plan.revisions !== undefined && (!Array.isArray(plan.revisions) || !plan.revisions.every(group =>
+      group && Number.isSafeInteger(group.promptIndex) && group.promptIndex >= 0 && group.promptIndex < promptCount &&
+      group.promptIndex < last && typeof group.overview === "string" && !!group.overview.trim() &&
+      Array.isArray(group.steps) && group.steps.length > 0 && group.steps.every(step => typeof step === "string" && !!step.trim())
+    ))) return false;
     if (plan.overview !== plan.groups[0].overview || plan.groups[0].promptIndex <= previousPlanStart ||
         !Number.isSafeInteger(plan.completed) || plan.completed < 0 || plan.completed > count ||
         !Number.isSafeInteger(plan.viewed) || plan.viewed < 0 || plan.viewed > plan.completed ||
@@ -64,6 +69,7 @@ export function applyTutoring(state: TutoringState, directive: TutoringDirective
       active.viewed = oldCount;
     }
   } else if (directive.kind === "correct") {
+    if (active?.revisions !== undefined || next.plans[next.plans.length - 2]?.revisions !== undefined) throw new Error("Cannot reclassify revised guidance");
     if (!active || !latest) throw new Error("No plan group to correct");
     if (directive.mode === "new") {
       if (active.groups.length < 2) throw new Error("Group is already a new plan");
@@ -88,6 +94,31 @@ export function applyTutoring(state: TutoringState, directive: TutoringDirective
     }
   } else throw new Error("Invalid tutoring directive");
   if (!validTutoring(next)) throw new Error("Unsafe tutoring change");
+  return next;
+}
+
+/** Replace unfinished guidance; the caller must say whether the current step was actually shown. */
+export function reviseTutoring(state: TutoringState, revision: { overview: string; steps: string[] }, promptIndex: number, currentStepPresented: boolean): TutoringState {
+  const next = checked(state);
+  const plan = next.activePlan === null ? undefined : next.plans[next.activePlan];
+  if (!plan || plan.completed === tutoringSteps(plan).length) throw new Error("No unfinished plan to revise");
+  if (!Number.isSafeInteger(promptIndex) || promptIndex <= plan.groups[plan.groups.length - 1].promptIndex ||
+      typeof currentStepPresented !== "boolean" || !revision || typeof revision.overview !== "string" || !revision.overview.trim() ||
+      !Array.isArray(revision.steps) || !revision.steps.length || !revision.steps.every(step => typeof step === "string" && !!step.trim())) throw new Error("Invalid tutoring revision");
+  let remaining = plan.completed;
+  const completedGroups: TutoringGroup[] = [];
+  let current: TutoringGroup | undefined;
+  for (const group of plan.groups) {
+    const count = Math.min(remaining, group.steps.length);
+    if (count) completedGroups.push({ ...group, steps: group.steps.slice(0, count) });
+    if (!current && count < group.steps.length) current = { ...group, steps: [group.steps[count]] };
+    remaining -= count;
+  }
+  plan.revisions ??= [];
+  if (currentStepPresented && current) plan.revisions.push(current);
+  plan.groups = [...completedGroups, { promptIndex, overview: revision.overview, steps: [...revision.steps] }];
+  plan.overview = plan.groups[0].overview;
+  if (!validTutoring(next)) throw new Error("Unsafe tutoring revision");
   return next;
 }
 

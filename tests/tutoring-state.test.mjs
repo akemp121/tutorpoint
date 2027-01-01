@@ -63,3 +63,35 @@ test('project store round trips tutoring and rejects invalid links without overw
     assert.equal(raw, saved);
   } finally { await server.close(); }
 });
+
+test('revisions preserve completed progress and archive only presented superseded guidance', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false } });
+  try {
+    const { emptyTutoring, applyTutoring, completeTutoringStep, navigateTutoring, reviseTutoring, tutoringSteps, validTutoring } = await server.ssrLoadModule('/src/tutoring.ts');
+    const original = applyTutoring(emptyTutoring(), { kind: 'plan', mode: 'new', overview: 'Original', steps: ['one', 'two', 'three'] }, 0);
+    const completed = completeTutoringStep(original);
+    const pending = reviseTutoring(completed, { overview: 'Adjusted', steps: ['new two', 'new three'] }, 1, false);
+    assert.deepEqual(tutoringSteps(pending.plans[0]), ['one', 'new two', 'new three']);
+    assert.equal(pending.plans[0].completed, 1);
+    assert.equal(pending.plans[0].viewed, 1);
+    assert.deepEqual(pending.plans[0].revisions, []);
+    assert.throws(() => applyTutoring(pending, { kind: 'correct', mode: 'new' }, 2), /reclassify/);
+    assert.deepEqual(tutoringSteps(completed.plans[0]), ['one', 'two', 'three']);
+    const reviewing = navigateTutoring(completed, -1);
+    const revised = reviseTutoring(reviewing, { overview: 'Adjusted', steps: ['fix'] }, 1, true);
+    assert.deepEqual(revised.plans[0].revisions, [{ promptIndex: 0, overview: 'Original', steps: ['two'] }]);
+    assert.equal(revised.plans[0].viewed, 0);
+    const again = reviseTutoring(revised, { overview: 'Again', steps: ['different'] }, 2, true);
+    assert.deepEqual(again.plans[0].revisions.map(group => group.steps), [['two'], ['fix']]);
+    assert.ok(validTutoring(JSON.parse(JSON.stringify(again)), 3));
+    assert.equal(validTutoring(again, 2), false);
+    assert.throws(() => reviseTutoring(again, { overview: 'bad', steps: [''] }, 3, true));
+    assert.throws(() => reviseTutoring(again, { overview: 'bad', steps: ['x'] }, 2, true));
+    assert.throws(() => applyTutoring(again, { kind: 'correct', mode: 'new' }, 3), /reclassify/);
+    const finished = completeTutoringStep(completeTutoringStep(completeTutoringStep(original)));
+    assert.throws(() => reviseTutoring(finished, { overview: 'x', steps: ['x'] }, 3, false));
+    const first = reviseTutoring(original, { overview: 'Replacement', steps: ['x'] }, 1, true);
+    assert.equal(first.plans[0].overview, 'Replacement');
+    assert.ok(validTutoring(first, 2));
+  } finally { await server.close(); }
+});
