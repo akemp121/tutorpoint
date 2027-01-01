@@ -1,0 +1,5 @@
+.fresh-project-suggestion { padding: 8px; border: 1px solid var(--secondary); border-radius: 6px; }
+.fresh-project-suggestion p { margin: 6px 0; overflow-wrap: anywhere; }
+.fresh-project-suggestion__actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.fresh-project-suggestion__actions button { padding: 4px 7px; border: 1px solid var(--secondary); border-radius: 6px; text-align: left; }
+.fresh-project-suggestion__actions button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
