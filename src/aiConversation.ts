@@ -76,9 +76,9 @@ export function materialize(items: ContextItem[], images: Map<string, string>) {
   });
 }
 
-// Keep headroom for search, screenshots, and reasoning instead of targeting the hard window.
-// Conservative shared trigger; tune using measured input usage and long multimodal fixtures.
-export const compactThreshold = 120_000;
+// All three supported models document up to 922k input tokens. Leave headroom for
+// search and the next multimodal turn instead of aiming for the hard limit.
+export const compactThreshold = 700_000;
 const maximumImageCount = 500;
 const maximumEncodedImages = 48 * 1024 * 1024;
 export function validateImageBudget(items: ContextItem[]) {
@@ -181,6 +181,8 @@ async function request(endpoint: "responses" | "responses/compact", body: object
           break;
         case "response.web_search_call.in_progress":
           searching++; control.onUpdate?.({ searching: true }); break;
+        case "response.web_search_call.searching":
+          control.onUpdate?.({ searching: true }); break;
         case "response.web_search_call.completed":
           searching = Math.max(0, searching - 1); control.onUpdate?.({ searching: searching > 0 }); break;
         case "response.web_search_call.failed":
@@ -241,10 +243,18 @@ export async function streamAnswer(options: AiOptions, history: ContextItem[], u
   let compacted = false;
   const compact = async () => {
     if (!prior.length) throw new ContextLimit("The prompt is too large for the selected model. Shorten it or remove attachments.");
-    const input = materialize(prior, images);
+    // Standalone compaction doesn't accept historical configuration updates. TutorPoint
+    // supplies its current instructions and tool configuration with each normal request.
+    const input = materialize(prior.filter(item => item.type !== "configuration_update"), images);
     validateImageBudget(input);
-    const result = await request("responses/compact", { model: options.model, input,
-      instructions: tutorInstructions, ...(options.webSearch ? { tools: [{ type: "web_search" }] } : {}) }, control);
+    let result: Json;
+    try {
+      result = await request("responses/compact", { model: options.model, input,
+        instructions: tutorInstructions, reasoning: { effort: options.effort } }, control);
+    } catch (error) {
+      if (control.signal.aborted) throw error;
+      throw new Error(`TutorPoint could not compact the project context. ${aiError(error)} Your history was preserved.`);
+    }
     if (!Array.isArray(result.output) || !result.output.some((item: ContextItem) => item?.type === "compaction")) throw new Error("OpenAI did not return usable compacted context. Your history was preserved.");
     prior = localize(result.output, images);
     compacted = true;

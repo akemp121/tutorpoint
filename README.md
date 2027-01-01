@@ -15,7 +15,13 @@ Keep the development command in its terminal and stop it with Ctrl+C when finish
 
 To build the standalone executable, run `npm run tauri -- build`. The executable is produced in `src-tauri/target/release/`; installer packaging is deferred. `npm run build` checks and builds the frontend alone.
 
-Projects, drafts, and screenshot metadata are stored in `projects.json` in the per-user Tauri application-data directory (`%APPDATA%\com.tutorpoint.app` on Windows). Screenshot files are stored locally alongside project data. The region icon in the prompt box attaches a full screenshot of the enabled displays with the selected region marked. Settings let you choose displays and set preferences for future agent-initiated captures and visual callouts. AI guidance is not connected yet. The title bar can be dragged, and the window can be resized from its edges and corners. Size and position are restored on relaunch.
+Projects, drafts, and screenshot metadata are stored in `projects.json` in the per-user Tauri application-data directory (`%APPDATA%\com.tutorpoint.app` on Windows). Screenshot files are stored locally alongside project data. The region icon in the prompt box attaches a full screenshot of the enabled displays with the selected region marked. Settings let you choose displays and set preferences for future agent-initiated captures and visual callouts. OpenAI conversation is available with your own API key; structured step-by-step tutoring and automatic capture are not yet implemented. The title bar can be dragged, and the window can be resized from its edges and corners. Size and position are restored on relaunch.
+
+## Connect OpenAI
+
+In TutorPoint, open **Settings → OpenAI**, enter your own OpenAI API key, and select **Save key**. TutorPoint keeps the key in Windows Credential Manager. Do not paste it into a prompt or a repository file. Removing it from TutorPoint does not revoke it at OpenAI.
+
+GPT-6 Luna with High thinking is the default. Settings also offers GPT-6.1 Terra and GPT-6.2 Sol, Low/Medium/High thinking, and a web search toggle. Requests send prompts and attached screenshots to OpenAI and can use your API credits. TutorPoint keeps project history locally and requests that OpenAI not store response objects; other provider processing and [retention rules](https://developers.openai.com/api/docs/guides/your-data) may still apply.
 
 ## Windows verification
 
@@ -27,6 +33,13 @@ With another application visible behind TutorPoint, check that the backdrop is b
 - Restart with an unsent screenshot, then send the first prompt. Open its thumbnail to verify the full desktop and region boundary. Switch projects, remove a draft screenshot, and delete a project to verify screenshot isolation and cleanup.
 - Disable all displays with automatic capture enabled and try sending a prompt; TutorPoint should explain how to proceed. Disable automatic capture and try a text-only prompt again.
 - On Windows with multiple displays at different scaling levels, drag across enabled displays, then disable one display and repeat. Check for blank gaps, the correct expanded boundary, and preference persistence after disconnecting and reconnecting a disabled display.
+
+### Live OpenAI verification
+
+- Using your own key in **Settings → OpenAI**, send a short prompt with Luna. Confirm text streams, the project appears when text begins, and a title appears after the response completes. Switch away and reopen; send a follow-up that refers to the first answer.
+- Try a prompt with one marked screenshot and a web search requiring an up-to-date source. Confirm the rectangle is understood and any citation opens in the default browser. Toggle search off and send again to verify it stays off for new requests.
+- After a response starts, select **Stop**, then verify the partial answer remains marked interrupted and the editable prompt is restored. Close/reopen, and verify the draft, screenshots, and completed responses are still available.
+- Smoke-test Terra and Sol with the desired thinking setting. For a long representative project, check continuation and visual recall after compaction; the original screenshots should remain available in history.
 
 ## Window material
 

@@ -526,6 +526,11 @@ fn write_projects_at(path: &Path, value: &str) -> Result<(), String> {
                 fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
                 copies.push(dest.clone());
                 fs::copy(source, &dest).map_err(|e| e.to_string())?;
+                OpenOptions::new()
+                    .write(true)
+                    .open(&dest)
+                    .and_then(|file| file.sync_all())
+                    .map_err(|e| e.to_string())?;
             }
         }
         // Stage removals so failed publication can restore the original files.
@@ -539,6 +544,12 @@ fn write_projects_at(path: &Path, value: &str) -> Result<(), String> {
                 match fs::symlink_metadata(&file) {
                     Ok(metadata) if !metadata.is_file() => {
                         return Err(format!("Not a capture file: {}", file.display()))
+                    }
+                    Ok(metadata) if metadata.permissions().readonly() => {
+                        return Err(format!(
+                            "Cannot remove a read-only capture: {}",
+                            file.display()
+                        ))
                     }
                     Ok(_) => (),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
