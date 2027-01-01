@@ -5,11 +5,14 @@ use std::{
     cell::Cell,
     mem::size_of,
     ptr::{null, null_mut},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        OnceLock,
+    },
     time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT, SIZE},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM},
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
     UI::{
@@ -26,7 +29,28 @@ pub(super) fn dismiss() {
     GENERATION.fetch_add(1, Ordering::SeqCst);
 }
 
-thread_local! { static GEOMETRY_DIRTY: Cell<bool> = const { Cell::new(false) }; }
+thread_local! {
+    static GEOMETRY_DIRTY: Cell<bool> = const { Cell::new(false) };
+    static DISPLAY_INVALIDATED: Cell<bool> = const { Cell::new(false) };
+}
+static CLASS_READY: OnceLock<bool> = OnceLock::new();
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE | WM_CLOSE => {
+            DISPLAY_INVALIDATED.set(true);
+            0
+        }
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
 
 unsafe extern "system" fn geometry_changed(
     _: HWINEVENTHOOK,
@@ -145,21 +169,16 @@ pub(super) fn show(
                         unsafe {
                             let mut msg = std::mem::zeroed();
                             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                                if matches!(
-                                    msg.message,
-                                    WM_DISPLAYCHANGE
-                                        | WM_DPICHANGED
-                                        | WM_SETTINGCHANGE
-                                        | WM_CLOSE
-                                        | WM_QUIT
-                                ) {
+                                if msg.message == WM_QUIT {
                                     break 'visible;
                                 }
                                 TranslateMessage(&msg);
                                 DispatchMessageW(&msg);
                             }
                         }
-                        if GEOMETRY_DIRTY.replace(false) && !validate() {
+                        if DISPLAY_INVALIDATED.get()
+                            || (GEOMETRY_DIRTY.replace(false) && !validate())
+                        {
                             break;
                         }
                         // This only services messages/dismissal, not screen readback or position polling.
@@ -180,12 +199,23 @@ pub(super) fn show(
 }
 
 unsafe fn create(rect: DesktopRect, width: i32, height: i32) -> Result<HWND, String> {
-    // STATIC is a system window class; no custom window procedure is needed.
-    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    let class: Vec<u16> = "TutorPointVisualCallout\0".encode_utf16().collect();
+    let instance = GetModuleHandleW(null());
+    if !*CLASS_READY.get_or_init(|| {
+        let window_class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            ..Default::default()
+        };
+        RegisterClassW(&window_class) != 0
+    }) {
+        return Err("Could not register callout window".into());
+    }
     let hwnd = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         class.as_ptr(),
-        class.as_ptr(),
+        null(),
         WS_POPUP,
         rect.left,
         rect.top,
@@ -193,7 +223,7 @@ unsafe fn create(rect: DesktopRect, width: i32, height: i32) -> Result<HWND, Str
         height,
         null_mut(),
         null_mut(),
-        GetModuleHandleW(null()),
+        instance,
         null(),
     );
     if hwnd.is_null() {
