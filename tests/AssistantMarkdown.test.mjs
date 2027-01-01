@@ -11,7 +11,7 @@ test.after(() => server.close());
 
 test('renders formatting and incomplete streaming snapshots', () => {
   const html = render('# Heading\n\n**bold** and `code`\n\n- item\n\n> quote\n\n| A | B |\n| - | - |\n| x | y |\n\n```js\nx()\n```');
-  for (const tag of ['<h1>', '<strong>', '<code>', '<ul>', '<blockquote>', '<table>', '<pre>']) assert.ok(html.includes(tag), tag);
+  for (const tag of ['<h1>', '<strong>', '<code>', '<ul>', '<blockquote>', '<table>', '<pre tabindex="0" aria-label="Code block">']) assert.ok(html.includes(tag), tag);
   for (const snapshot of ['Hello **', 'Hello **world', 'Hello **world**', '```js\nconst x =']) assert.ok(render(snapshot).includes('Hello') || render(snapshot).includes('const x'));
 });
 
@@ -23,7 +23,7 @@ test('places Unicode and overlapping citations without changing Markdown syntax,
     { url: 'https://example.com/4', title: 'four', endIndex: 2 },
   ];
   const html = render('😀a `code`', citations);
-  assert.match(html, /😀a<a[^>]*>\[1\]<\/a><a[^>]*>\[2\]<\/a>/);
+  assert.match(html, /😀a<a[^>]*aria-label="one"[^>]*>\[1\]<\/a><a[^>]*aria-label="two"[^>]*>\[2\]<\/a>/);
   assert.match(html, /<code>code<\/code>/);
   assert.match(html, /Sources: .*\[3\].*\[4\]/);
 });

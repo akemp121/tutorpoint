@@ -13,7 +13,7 @@ function citationsPlugin(text: string, citations: AiCitation[]) {
     for (const char of text) offsets.push(offsets[offsets.length - 1] + char.length);
     const sources = citations.map((citation, index) => ({ citation, index, url: safeCitationUrl(citation.url), placed: false }));
     function link(source: typeof sources[number]): PhrasingContent {
-      return { type: "link", url: source.url!, title: source.citation.title, children: [{ type: "text", value: `[${source.index + 1}]` }] };
+      return { type: "link", url: source.url!, title: source.citation.title, data: { hProperties: { ariaLabel: source.citation.title } }, children: [{ type: "text", value: `[${source.index + 1}]` }] };
     }
     function walk(node: Root | RootContent | PhrasingContent, blocked = false) {
       if (!("children" in node)) return;
@@ -68,11 +68,12 @@ export function AssistantMarkdown({ text, citations = [] }: { text: string; cita
     urlTransform={url => safeCitationUrl(url) ?? ""}
     components={{
       img: () => null,
-      a: ({ href, children, title }) => href ? <a href={href} title={title} onClick={event => {
+      a: ({ href, children, title, "aria-label": ariaLabel }) => href ? <a href={href} title={title} aria-label={ariaLabel} onClick={event => {
         event.preventDefault();
         void invoke("open_citation", { url: href }).catch(() => {});
       }}>{children}</a> : <>{children}</>,
-      table: ({ children }) => <div className="assistant-markdown-table"><table>{children}</table></div>,
+      pre: ({ children }) => <pre tabIndex={0} aria-label="Code block">{children}</pre>,
+      table: ({ children }) => <div className="assistant-markdown-table" tabIndex={0} role="region" aria-label="Table"><table>{children}</table></div>,
     }}
   >{text}</ReactMarkdown></div>;
 }

@@ -75,8 +75,12 @@ button:disabled { opacity: .65; }
 .project-menu button { padding: 8px 12px; text-align: left; }
 .project-item form { display: flex; flex: 1; min-width: 0; gap: 4px; }
 .project-item form input { flex: 1; }
-.conversation { flex: 0 1 auto; overflow-y: auto; white-space: pre-wrap; }
-.conversation p { margin: 0 0 12px; padding: 10px; border-radius: 10px; background: var(--prompt); overflow-wrap: anywhere; }
+.conversation { position: relative; flex: 1 1 0; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; }
+.conversation:focus-visible { outline: 1px solid currentColor; outline-offset: -1px; }
+.conversation-turn { display: flow-root; }
+/* A short newest turn can still align to the top of the scrollport. */
+.conversation-turn:last-child { min-height: 100%; }
+.conversation-turn:not(:last-child) { margin-bottom: 12px; }
 .dialog-backdrop { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; background: rgba(0,0,0,.5); }
 .dialog { max-width: calc(100% - 32px); padding: 16px; border: 1px solid var(--secondary); border-radius: 8px; background: var(--solid-surface); }
 .dialog h2 { font-size: 18px; margin: 0; overflow-wrap: anywhere; }
@@ -105,7 +109,8 @@ button:disabled { opacity: .65; }
 .capture-boundary { position: absolute; border: 2px solid #ff4545; pointer-events: none; }
 .capture-image-loading { font-size: 10px; }
 .conversation-prompt { margin-bottom: 12px; padding: 10px; border-radius: 10px; background: var(--prompt); }
-.conversation .conversation-prompt p { padding: 0; background: none; }
+.conversation .conversation-prompt p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.submitted-captures:not(:empty) { margin-top: 8px; }
 .submitted-captures { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 
 /* Only content panes scroll; window chrome and headings remain in place. */
@@ -126,4 +131,37 @@ html, body, #root { overflow: hidden; }
   .glass > h1 { font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .prompt:has(.draft-capture) { min-height: 152px; }
   .prompt textarea { min-height: 34px; padding-block: 8px 6px; }
+}
+
+.work-area { display: flex; flex: 1 1 0; min-height: 0; flex-direction: column; container-type: size; }
+.work-area .prompt { min-height: min(90px, 100%); }
+.work-area .prompt:has(.draft-capture) { min-height: min(145px, 100%); }
+.work-area--conversation .prompt, .work-area--conversation .prompt:has(.draft-capture) {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 66.67%;
+}
+.work-area--conversation .prompt textarea {
+  flex: 1 1 auto;
+  field-sizing: content;
+  min-height: 0;
+  overflow-y: auto;
+}
+.composer-actions { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; min-height: 46px; padding: 4px 10px; }
+.composer-actions .select-capture { align-self: center; margin: 0; }
+.composer-actions .send { position: static; }
+.work-area--conversation .draft-captures { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+
+@media (forced-colors: none) {
+  :root { --scroll-thumb: rgba(210, 210, 210, .6); --scroll-thumb-active: #e8e8e8; }
+  :is(.conversation, .project-items, .settings-content, .prompt textarea, .draft-captures, .assistant-markdown pre, .assistant-markdown-table) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) transparent;
+  }
+  :is(.conversation, .project-items, .settings-content, .prompt textarea, .draft-captures, .assistant-markdown pre, .assistant-markdown-table):hover {
+    scrollbar-color: var(--scroll-thumb-active) transparent;
+  }
+}
+@media (forced-colors: none) and (prefers-color-scheme: light) {
+  :root { --scroll-thumb: rgba(40, 40, 40, .6); --scroll-thumb-active: #363636; }
 }

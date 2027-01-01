@@ -34,7 +34,7 @@ test("pinned chrome and inner scroll panes remain separated; Send and Back share
   assert.match(css, /\.project-items \{[^}]*overflow-y: auto/);
   assert.match(css, /\.conversation \{[^}]*overflow-y: auto/);
   assert.match(css, /html, body, #root \{ overflow: hidden/);
-  assert.match(app, /className="round-icon action-icon send"[^>]*><ArrowIcon \/>/);
+  assert.match(app, /className="round-icon action-icon send"[^\n]*Stop response[^\n]*<StopIcon \/> : <ArrowIcon \/>/);
   assert.equal([...app.matchAll(/className="round-icon action-icon" aria-label="Back"[^\n]+><ArrowIcon direction="left" \/><\/button>/g)].length, 2);
   assert.match(css, /\.round-icon \{ display: grid; place-items: center/);
   assert.match(css, /\.project-heading > \.action-icon \{[^}]*width: 28px; height: 28px/);

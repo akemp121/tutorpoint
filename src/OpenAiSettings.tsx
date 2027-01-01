@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { AiOptions } from "./openAiPreferences";
 import { DismissibleError } from "./DismissibleError";
 
-export function OpenAiSettings({ options, onChange }: { options: AiOptions; onChange: (s: AiOptions) => void }) {
+export function OpenAiSettings({ options, onChange, onKeySaved }: { options: AiOptions; onChange: (s: AiOptions) => void; onKeySaved?: () => void }) {
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(true);
@@ -28,6 +28,7 @@ export function OpenAiSettings({ options, onChange }: { options: AiOptions; onCh
       await invoke("ai_set_key", { key });
       setConfigured(true);
       setKey("");
+      onKeySaved?.();
     } catch {
       setError("Unable to save the OpenAI key. Check the key and try again.");
     } finally { setBusy(false); }

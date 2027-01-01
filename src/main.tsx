@@ -9,10 +9,12 @@ import { CaptureImage } from "./CaptureImages";
 import { loadCaptureSettings, saveCaptureSettings, type CaptureAttachment, type CaptureMonitor, type CaptureSettings } from "./capture";
 
 import { invoke } from "@tauri-apps/api/core";
-import { createProjectStore, recoverInterrupted, type AiCitation, type ProjectPrompt, type ProjectState } from "./projectStore";
+import { createProjectStore, recoverInterrupted, type ProjectPrompt, type ProjectState } from "./projectStore";
+import { AssistantMarkdown } from "./AssistantMarkdown";
+import { DismissibleError } from "./DismissibleError";
 import { OpenAiSettings } from "./OpenAiSettings";
 import { loadAiOptions, saveAiOptions } from "./openAiPreferences";
-import { aiError, generateTitle, makeUserItem, materialize, prepareImages, safeCitationUrl, streamAnswer, usedCaptureIds, validateImageBudget, type AiOptions } from "./aiConversation";
+import { aiError, generateTitle, makeUserItem, materialize, prepareImages, streamAnswer, usedCaptureIds, validateImageBudget, type AiOptions } from "./aiConversation";
 import { beginTurn, contextFor, replaceProject, setComposer, updateTurn } from "./aiProject";
 
 export interface ProjectPersistence {
@@ -39,26 +41,14 @@ function Spinner({ label }: { label: string }) {
   return <span className="ai-spinner" role="status" aria-label={label} title={label} />;
 }
 
-function CitedText({ text, citations = [] }: { text: string; citations?: AiCitation[] }) {
-  const chars = Array.from(text);
-  const placed = new Set<number>();
-  let cursor = 0;
-  const links = citations.map((citation, index) => {
-    const url = safeCitationUrl(citation.url);
-    return url ? <a key={index} className="citation" href={url} aria-label={citation.title} title={citation.title}
-      onClick={event => { event.preventDefault(); void invoke("open_citation", { url }).catch(() => {}); }}>[{index + 1}]</a> : null;
-  });
-  const ordered = citations.map((citation, index) => ({ citation, index })).sort((a, b) => (a.citation.endIndex ?? Infinity) - (b.citation.endIndex ?? Infinity));
-  const inline = ordered.flatMap(({ citation, index }) => {
-    const end = citation.endIndex;
-    if (!links[index] || end === undefined || end < cursor || end > chars.length) return [];
-    const prefix = chars.slice(cursor, end).join("");
-    cursor = end;
-    placed.add(index);
-    return [prefix, links[index]];
-  });
-  return <>{inline}{chars.slice(cursor).join("")}{links.filter((_, index) => !placed.has(index))}</>;
+function StopIcon() {
+  return <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>;
 }
+
+type Activity = { searching: boolean; stopping: boolean; preview?: ProjectPrompt };
+const noPrompts: ProjectPrompt[] = [];
+const stoppedMessage = "Response stopped.";
+const missingKeyMessage = "Add your OpenAI API key in Settings before sending. Your draft is unchanged.";
 
 export function ProjectApp({ persistence }: { persistence: ProjectPersistence }) {
   const [state, setState] = useState<ProjectState | null>(null);
@@ -74,13 +64,22 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const [closing, setClosing] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const committingTurn = useRef(false);
+  const waitingForStorage = useRef(new Set<() => void>());
   const deferred = useRef<((state: ProjectState) => ProjectState)[]>([]);
   const runs = useRef(new Map<string, AbortController>());
+  const blankRun = useRef<string | null>(null);
   const titles = useRef(new Map<string, AbortController>());
   const partialCheckpoints = useRef(new Map<string, () => void>());
   const conversation = useRef<HTMLDivElement | null>(null);
+  const latestTurn = useRef<HTMLElement | null>(null);
   const followConversation = useRef(true);
-  const [activity, setActivity] = useState<Record<string, { searching: boolean }>>({});
+  const anchoredTurn = useRef("");
+  const workArea = useRef<HTMLDivElement | null>(null);
+  const textarea = useRef<HTMLTextAreaElement | null>(null);
+  const [activity, setActivity] = useState<Record<string, Activity>>({});
+  const [dismissedErrors, setDismissedErrors] = useState<ReadonlySet<string>>(new Set());
+  function dismissError(key: string) { setDismissedErrors(previous => new Set(previous).add(key)); }
   const [aiOptions, setAiOptions] = useState(loadAiOptions);
   function changeAiOptions(next: typeof aiOptions) {
     try { saveAiOptions(next); setAiOptions(next); }
@@ -114,25 +113,36 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   function setBusyState(value: boolean) {
     busyRef.current = value;
     setBusy(value);
-    if (!value) drainDeferred();
+    if (!value) releaseStorage();
+  }
+  function releaseStorage() {
+    drainDeferred();
+    if (busyRef.current || committingTurn.current) return;
+    for (const wake of [...waitingForStorage.current]) wake();
   }
   function drainDeferred() {
-    if (!busyRef.current && !flush.isClosing() && deferred.current.length) {
+    if (!busyRef.current && !committingTurn.current && !flush.isClosing() && deferred.current.length) {
       const batch = deferred.current.splice(0);
       update(previous => batch.reduce((next, change) => change(next), previous));
     }
   }
   function fromRequest(change: (state: ProjectState) => ProjectState) {
-    if (busyRef.current || flush.isClosing()) deferred.current.push(change);
+    if (busyRef.current || committingTurn.current || flush.isClosing()) deferred.current.push(change);
     else update(change);
   }
-  function markActivity(id: string, searching: boolean | null) {
+  function markActivity(id: string, change: Partial<Activity> | null) {
     setActivity(previous => {
       const next = { ...previous };
-      if (searching === null) delete next[id];
-      else next[id] = { searching };
+      if (change === null) delete next[id];
+      else next[id] = { ...(previous[id] ?? { searching: false, stopping: false }), ...change };
       return next;
     });
+  }
+  function stopRun(id: string) {
+    const run = runs.current.get(id);
+    if (!run || run.signal.aborted) return;
+    markActivity(id, { stopping: true });
+    run.abort();
   }
   async function refreshMonitors() {
     try { const result = await invoke<CaptureMonitor[]>("list_capture_monitors"); setMonitors(result); setMonitorError(false); return result; }
@@ -152,10 +162,10 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     let unlisten: (() => void) | undefined;
     appWindow.onCloseRequested(event => {
       event.preventDefault();
-      if (flush.isClosing() || busyRef.current) return;
+      if (flush.isClosing() || busyRef.current || committingTurn.current) return;
       for (const checkpoint of partialCheckpoints.current.values()) checkpoint();
       setClosing(true);
-      void flush.close(() => appWindow.destroy()).finally(() => { setClosing(false); drainDeferred(); });
+      void flush.close(() => appWindow.destroy()).finally(() => { setClosing(false); releaseStorage(); });
     }).then(remove => {
       if (disposed) remove();
       else { unlisten = remove; setCloseReady(true); }
@@ -186,6 +196,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
 
   function update(change: (previous: ProjectState) => ProjectState) {
     if (!stateRef.current || flush.isClosing()) return;
+    if (committingTurn.current) { deferred.current.push(change); return; }
     const next = change(stateRef.current);
     if (next === stateRef.current) return;
     stateRef.current = next;
@@ -195,19 +206,50 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const active = state?.projects.find(project => project.id === state.activeProjectId);
   const pending = state?.pendingFirst?.find(entry => entry.id === state.activeProjectId);
   const scope = active?.id ?? pending?.id ?? null;
-  const currentActivity = scope ? activity[scope] : undefined;
-  React.useLayoutEffect(() => { followConversation.current = true; }, [scope, view]);
+  const runId = scope ?? blankRun.current;
+  const currentActivity = runId ? activity[runId] : undefined;
+  const preview = currentActivity?.preview ?? (pending?.status === "pending" ? pending.prompt : undefined);
+  const savedPrompts = active?.prompts ?? noPrompts;
+  const prompts = preview && savedPrompts[savedPrompts.length - 1]?.submittedAt !== preview.submittedAt ? [...savedPrompts, preview] : savedPrompts;
+  const hasConversation = prompts.length > 0;
+  const turnKey = hasConversation ? `${runId}:${prompts.length}:${prompts[prompts.length - 1].submittedAt}` : "";
   React.useLayoutEffect(() => {
-    if (followConversation.current && conversation.current) conversation.current.scrollTop = conversation.current.scrollHeight;
-  }, [active?.prompts, view]);
+    const panel = conversation.current;
+    const latest = latestTurn.current;
+    if (!panel || !latest) { anchoredTurn.current = ""; return; }
+    if (anchoredTurn.current !== turnKey) {
+      anchoredTurn.current = turnKey;
+      followConversation.current = true;
+      panel.scrollTop = latest.offsetTop;
+    } else if (followConversation.current && savedPrompts[savedPrompts.length - 1]?.response?.text) {
+      panel.scrollTop = panel.scrollHeight - panel.clientHeight;
+    }
+  }, [turnKey, view, savedPrompts]);
   const composerLocked = !!currentActivity || pending?.status === "pending" || active?.prompts[active.prompts.length - 1]?.response?.status === "streaming";
   const draft = active ? active.draft : pending ? pending.prompt.text : state?.blankDraft ?? "";
   function setDraft(value: string) {
-    if (!composerLocked) update(previous => setComposer(previous, previous.activeProjectId, prompt => ({ ...prompt, text: value })));
+    if (!composerLocked) update(previous => setComposer(previous, scope, prompt => ({ ...prompt, text: value })));
   }
-  const attachments: CaptureAttachment[] = (active ? active.draftAttachments : pending ? pending.prompt.attachments : state?.blankDraftAttachments) ?? [];
+  const attachments: CaptureAttachment[] = currentActivity ? [] : (active ? active.draftAttachments : pending ? pending.prompt.attachments : state?.blankDraftAttachments) ?? [];
+  // Modern WebView2 sizes the textarea via field-sizing. Retain autosizing on older engines.
+  React.useLayoutEffect(() => {
+    const field = textarea.current;
+    const area = workArea.current;
+    if (!field || !area || !hasConversation || CSS.supports("field-sizing", "content")) return;
+    function measure() {
+      if (!field) return;
+      const scroll = field.scrollTop;
+      field.style.height = "0px";
+      field.style.height = `${field.scrollHeight}px`;
+      field.scrollTop = scroll;
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(area);
+    return () => { observer.disconnect(); field.style.height = ""; };
+  }, [draft, hasConversation, view, composerLocked]);
   async function selectRegion() {
-    if (!stateRef.current || busyRef.current || composerLocked) return;
+    if (!stateRef.current || busyRef.current || committingTurn.current || composerLocked) return;
     setBusyState(true);
     try {
       if (!await flush.settled()) { setError("Save your changes before capturing a screenshot."); return; }
@@ -224,7 +266,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   }
   async function removeAttachment(id: string) {
     const previous = stateRef.current;
-    if (!previous || busyRef.current || composerLocked) return;
+    if (!previous || busyRef.current || committingTurn.current || composerLocked) return;
     const next = setComposer(previous, previous.activeProjectId, prompt => ({ ...prompt, attachments: (prompt.attachments ?? []).filter(item => item.id !== id) }));
     setBusyState(true);
     try { if (await flush.commit(next, true)) { stateRef.current = next; setState(next); } else setError("Screenshot could not be removed. Please try again."); }
@@ -240,37 +282,48 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     } catch { /* A title is optional. The prompt title remains. */ }
     finally { titles.current.delete(id); }
   }
-  async function send() {
-    if (!stateRef.current || busyRef.current || composerLocked || !draft.trim()) return;
-    const id = scope ?? crypto.randomUUID();
-    if (runs.current.has(id)) return;
-    const prompt: ProjectPrompt = { text: draft, attachments, submittedAt: new Date().toISOString() };
-    const options = aiOptions;
-    const user = makeUserItem(prompt.text, attachments);
-    const history = contextFor(active, options.model);
-    let images: Map<string, string>;
-    setError("");
-    setBusyState(true);
+  async function persistTurn(source: string | null, id: string, prompt: ProjectPrompt, signal: AbortSignal) {
+    while (busyRef.current || committingTurn.current) {
+      signal.throwIfAborted();
+      await new Promise<void>(resolve => {
+        function wake() {
+          waitingForStorage.current.delete(wake);
+          signal.removeEventListener("abort", wake);
+          resolve();
+        }
+        waitingForStorage.current.add(wake);
+        signal.addEventListener("abort", wake, { once: true });
+      });
+    }
+    signal.throwIfAborted();
+    const previous = stateRef.current;
+    if (!previous || flush.isClosing()) return false;
+    committingTurn.current = true;
     try {
-      if (!await invoke<boolean>("ai_key_status")) { setError("Add your OpenAI API key in Settings before sending. Your draft is unchanged."); return; }
-      if (settings.automaticCapture) {
-        const available = await refreshMonitors();
-        if (!available) return;
-        if (!available.some(monitor => !settings.disabledMonitorIds.includes(monitor.id))) { setError("No enabled monitor is available. Enable a connected monitor in Settings or turn off automatic capture."); return; }
-      }
-      images = await prepareImages(scope, attachments);
-      validateImageBudget(materialize([user], images));
-      const previous = stateRef.current!;
-      const next = beginTurn(previous, scope, id, prompt);
-      if (!await flush.commit(next)) { setError("Your draft could not be submitted to local storage. Please retry before sending."); return; }
+      const next = beginTurn(previous, source, id, prompt);
+      if (!await flush.commit(next)) return false;
+      if (blankRun.current === id) blankRun.current = null;
       stateRef.current = next;
       setState(next);
-      markActivity(id, false);
-    } catch (error) { setError(aiError(error)); return; }
-    finally { setBusyState(false); }
-
+      markActivity(id, { preview: undefined });
+      return true;
+    } finally {
+      committingTurn.current = false;
+      releaseStorage();
+    }
+  }
+  async function send() {
+    if (!stateRef.current || busyRef.current || flush.isClosing() || composerLocked || !draft.trim() || (!scope && blankRun.current)) return;
+    const id = scope ?? crypto.randomUUID();
+    if (runs.current.has(id)) return;
     const control = new AbortController();
     runs.current.set(id, control);
+    if (!scope) blankRun.current = id;
+    const prompt: ProjectPrompt = { text: draft, attachments, submittedAt: new Date().toISOString() };
+    const options = aiOptions;
+    setError("");
+    markActivity(id, { preview: prompt });
+    let submitted = false;
     let text = "";
     let saved = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -284,6 +337,22 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     }
     partialCheckpoints.current.set(id, checkpoint);
     try {
+      const configured = await invoke<boolean>("ai_key_status");
+      control.signal.throwIfAborted();
+      if (!configured) throw new Error(missingKeyMessage);
+      if (settings.automaticCapture) {
+        const available = await invoke<CaptureMonitor[]>("list_capture_monitors").catch(() => { throw new Error("Monitors could not be loaded. Please try again."); });
+        control.signal.throwIfAborted();
+        if (!available.some(monitor => !settings.disabledMonitorIds.includes(monitor.id))) throw new Error("No enabled monitor is available. Enable a connected monitor in Settings or turn off automatic capture.");
+      }
+      const images = await prepareImages(scope, attachments, control.signal);
+      control.signal.throwIfAborted();
+      const user = makeUserItem(prompt.text, attachments);
+      validateImageBudget(materialize([user], images));
+      submitted = await persistTurn(scope, id, prompt, control.signal);
+      if (!submitted) throw new Error("Your draft could not be submitted to local storage. Please retry before sending.");
+      control.signal.throwIfAborted();
+      const history = contextFor(active, options.model);
       const ids = usedCaptureIds(history.items);
       if (ids.size && active) {
         const previous = [...new Map(active.prompts.flatMap(item => item.attachments ?? []).filter(c => ids.has(c.id) && !images.has(c.id)).map(c => [c.id, c])).values()];
@@ -294,10 +363,12 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
           throw new Error("A screenshot from earlier in this project could not be read. Restore the file or start a new project to continue without it.");
         }
       }
+      control.signal.throwIfAborted();
       const answer = await streamAnswer(options, history.items, user, images, history.inputTokens, {
         signal: control.signal,
         onUpdate(event) {
-          if ("searching" in event) markActivity(id, event.searching);
+          if (control.signal.aborted) return;
+          if ("searching" in event) markActivity(id, { searching: event.searching });
           else {
             text += event.text;
             if (!saved) checkpoint();
@@ -317,17 +388,19 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         return replaceProject(completed, id, item => ({ ...item, titleState: "attempted" }));
       });
     } catch (error) {
-      fromRequest(previous => updateTurn(previous, id, text, { error: control.signal.aborted ? "Response stopped." : aiError(error) }));
+      if (submitted) fromRequest(previous => updateTurn(previous, id, text, { error: control.signal.aborted ? stoppedMessage : aiError(error) }));
+      else if (!control.signal.aborted && !flush.isClosing()) setError(aiError(error));
     } finally {
       if (timer) clearTimeout(timer);
       runs.current.delete(id);
+      if (blankRun.current === id) blankRun.current = null;
       partialCheckpoints.current.delete(id);
       markActivity(id, null);
     }
   }
   async function confirmDelete(projectId: string) {
     const previous = stateRef.current;
-    if (!previous || busyRef.current) return;
+    if (!previous || busyRef.current || committingTurn.current) return;
     const next = { ...previous, projects: previous.projects.filter(project => project.id !== projectId), pendingFirst: previous.pendingFirst?.filter(entry => entry.id !== projectId), activeProjectId: previous.activeProjectId === projectId ? null : previous.activeProjectId };
     setBusyState(true);
     runs.current.get(projectId)?.abort();
@@ -347,10 +420,10 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   return <main className="glass" inert={closing || busy}>
     {edges.map(edge => <div key={edge} className={`resize resize-${edge}`} onMouseDown={event => { if (event.button === 0) void appWindow.startResizeDragging(edge); }} />)}
     <header className="titlebar" onMouseDown={event => startHeaderDrag(event, () => void appWindow.startDragging())}><span className="app-title">TutorPoint{Object.keys(activity).length > 0 && <Spinner label="Generating a response" />}</span><div className="window-controls"><button aria-label="Minimize" onClick={() => void appWindow.minimize()}>−</button><button aria-label="Close" disabled={!closeReady} onClick={() => void appWindow.close()}>×</button></div></header>
-    {error && <div className="project-error" role="alert">{error}</div>}
+    {error && <DismissibleError message={error} className="project-error" onDismiss={() => setError("")} />}
     {view === "settings" ? <section className="settings" aria-label="Settings">
       <div className="project-heading"><button className="round-icon action-icon" aria-label="Back" onClick={() => setView("prompt")}><ArrowIcon direction="left" /></button><h1>Settings</h1></div>
-      <div className="settings-content"><OpenAiSettings options={aiOptions} onChange={changeAiOptions} /><label><input type="checkbox" checked={settings.automaticCapture} onChange={event => changeSettings({ ...settings, automaticCapture: event.target.checked })} /> Automatic capture</label>
+      <div className="settings-content"><OpenAiSettings options={aiOptions} onChange={changeAiOptions} onKeySaved={() => setError(previous => previous === missingKeyMessage ? "" : previous)} /><label><input type="checkbox" checked={settings.automaticCapture} onChange={event => changeSettings({ ...settings, automaticCapture: event.target.checked })} /> Automatic capture</label>
       <label><input type="checkbox" checked={settings.visualCallouts} onChange={event => changeSettings({ ...settings, visualCallouts: event.target.checked })} /> Visual callouts</label>
       <p>Automatic captures and visual callouts will be used when AI guidance is available.</p>
       <h2>Capture monitors</h2><button onClick={() => void refreshMonitors()}>Refresh monitors</button>
@@ -371,21 +444,36 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       </div>
     </section> : <>
       <h1 className="current-project">{active?.name ?? (pending ? (pending.prompt.text.trim() || "Untitled request") : "What do you need help with?")}</h1>
-      {active && <div className="conversation" aria-label="Conversation" ref={conversation} onScroll={() => {
-        const panel = conversation.current;
-        if (panel) followConversation.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 48;
-      }}>{active.prompts.map((prompt, index) => <React.Fragment key={index}><div className="conversation-prompt"><p>{prompt.text}</p><div className="submitted-captures">{(prompt.attachments ?? []).map((attachment, number) => <button key={attachment.id} aria-label={`View submitted screenshot ${number + 1}`} onClick={event => openViewer(attachment, active.id, event.currentTarget)}><CaptureImage attachment={attachment} projectId={active.id} onError={imageError} /></button>)}</div></div>{prompt.response && <article className="conversation-answer" aria-label="TutorPoint response">
-        {prompt.response.text && <p><CitedText text={prompt.response.text} citations={prompt.response.citations} /></p>}
-        {prompt.response.status === "interrupted" && <small className="response-failed">{prompt.response.text ? "Interrupted: " : "Response did not complete: "}{prompt.response.error}</small>}
-      </article>}</React.Fragment>)}</div>}
-      {currentActivity && <div className="response-controls"><span role="status">{currentActivity.searching ? "Searching the web…" : "Generating response…"}</span><button onClick={() => { if (scope) runs.current.get(scope)?.abort(); }}>Stop</button></div>}
-      {pending?.status === "failed" && <p className="response-failed" role="status">{pending.error}</p>}
-      <section className="prompt" aria-label="Task prompt">
-        <textarea aria-label="Describe your task" placeholder="Describe what you'd like to do..." value={draft} disabled={!state || composerLocked} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
-        <div className="draft-captures">{attachments.map((attachment, index) => <div className="draft-capture" key={attachment.id}><button aria-label={`View screenshot ${index + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} showBoundary={false} /><span>{index + 1}</span></button><button className="round-icon remove-capture" aria-label={`Remove screenshot ${index + 1}`} disabled={composerLocked} onClick={() => void removeAttachment(attachment.id)}><CloseIcon /></button></div>)}</div>
-        <button className="select-capture" aria-label="Select screen region" disabled={!state || composerLocked} onClick={() => void selectRegion()}>▧</button>
-        <button className="round-icon action-icon send" aria-label="Send task" disabled={!state || composerLocked || !draft.trim()} onClick={send}><ArrowIcon /></button>
-      </section>
+      <div className={`work-area${hasConversation ? " work-area--conversation" : ""}`} ref={workArea}>
+        {hasConversation && <div className="conversation" aria-label="Conversation" tabIndex={0} ref={conversation} onScroll={() => {
+          const panel = conversation.current;
+          if (panel && latestTurn.current) followConversation.current = panel.scrollTop >= latestTurn.current.offsetTop - 2 && panel.scrollHeight - panel.scrollTop - panel.clientHeight < 48;
+        }}>{prompts.map((prompt, index) => {
+          const latest = index === prompts.length - 1;
+          const errorKey = `${scope}:${index}:${prompt.submittedAt}`;
+          const response = prompt.response;
+          const generating = latest && !!currentActivity && (!response?.text || currentActivity.searching || currentActivity.stopping);
+          return <section className="conversation-turn" key={`${index}:${prompt.submittedAt}`} ref={latest ? latestTurn : undefined}>
+            <div className="conversation-prompt"><p>{prompt.text}</p><div className="submitted-captures">{(prompt.attachments ?? []).map((attachment, number) => <button key={attachment.id} aria-label={`View submitted screenshot ${number + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} /></button>)}</div></div>
+            {generating && <div className="response-progress" role="status"><span className="ai-spinner" aria-hidden="true" /><span>{currentActivity.stopping ? "Stopping response…" : currentActivity.searching ? "Searching the web…" : "Generating response…"}</span></div>}
+            {response && (response.text || response.status === "interrupted") && <article className="conversation-answer" aria-label="TutorPoint response">
+              {response.text && <AssistantMarkdown text={response.text} citations={response.citations} />}
+              {response.status === "interrupted" && <div className="response-failed"><small>{response.text ? "Interrupted" : "Response did not complete"}</small>
+                {response.error && !dismissedErrors.has(errorKey) && <DismissibleError message={response.error} onDismiss={() => dismissError(errorKey)} />}
+              </div>}
+            </article>}
+          </section>;
+        })}</div>}
+        {pending?.status === "failed" && <div className="response-failed pending-error"><small>Response did not complete</small>{pending.error && !dismissedErrors.has(`${pending.id}:${pending.prompt.submittedAt}`) && <DismissibleError message={pending.error} onDismiss={() => dismissError(`${pending.id}:${pending.prompt.submittedAt}`)} />}</div>}
+        <section className="prompt" aria-label="Task prompt">
+          <textarea ref={textarea} rows={1} aria-label="Describe your task" placeholder={currentActivity ? "" : "Describe what you'd like to do..."} value={currentActivity ? "" : draft} disabled={!state || composerLocked} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
+          <div className="draft-captures">{attachments.map((attachment, index) => <div className="draft-capture" key={attachment.id}><button aria-label={`View screenshot ${index + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} showBoundary={false} /><span>{index + 1}</span></button><button className="round-icon remove-capture" aria-label={`Remove screenshot ${index + 1}`} disabled={composerLocked} onClick={() => void removeAttachment(attachment.id)}><CloseIcon /></button></div>)}</div>
+          <div className="composer-actions">
+            <button className="select-capture" aria-label="Select screen region" disabled={!state || composerLocked} onClick={() => void selectRegion()}>▧</button>
+            <button className="round-icon action-icon send" type="button" aria-label={currentActivity ? "Stop response" : "Send task"} disabled={currentActivity ? currentActivity.stopping : !state || composerLocked || !draft.trim()} onClick={() => { if (currentActivity && runId) stopRun(runId); else void send(); }}>{currentActivity ? <StopIcon /> : <ArrowIcon />}</button>
+          </div>
+        </section>
+      </div>
     </>}
     <nav className="footer" aria-label="Projects and settings"><button disabled={!state} onClick={() => { setView("projects"); setMenu(null); }}>▱ &nbsp; Projects</button><button onClick={() => { setView("settings"); void refreshMonitors(); }}>⚙ &nbsp; Settings</button><button disabled={!state} onClick={() => { update(previous => ({ ...previous, activeProjectId: null })); setView("prompt"); setMenu(null); setError(""); }}>＋ &nbsp; New Project</button></nav>
     {viewer && <div className="dialog-backdrop"><div className="capture-viewer" role="dialog" aria-modal="true" aria-label="Screenshot viewer"><button className="round-icon" ref={viewerClose} aria-label="Close screenshot viewer" onClick={closeViewer}><CloseIcon /></button><CaptureImage attachment={viewer.attachment} projectId={viewer.projectId} onError={imageError} /></div></div>}

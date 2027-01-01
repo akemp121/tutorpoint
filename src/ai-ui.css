@@ -9,11 +9,10 @@
 .response-failed { color: var(--ai-error, #a11b25); }
 @media (prefers-color-scheme: dark) { :root { --ai-error: #ff9ba3; } }
 @media (forced-colors: active) { .response-failed { color: CanvasText; } }
-.conversation-answer { padding-inline: 2px; margin-bottom: 12px; }
-.conversation .conversation-answer p { margin: 0 0 4px; background: transparent; }
-.citation { color: inherit; text-decoration: underline; font-size: .8em; margin-inline-start: .2em; }
-.response-controls { display: flex; align-items: center; gap: 8px; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
-.response-controls button, .settings-content [aria-label="OpenAI settings"] button { cursor: pointer; border: 1px solid var(--secondary); padding: 3px 7px; border-radius: 6px; }
+.conversation-answer { padding-inline: 4px; margin-bottom: 12px; }
+.response-progress { display: flex; align-items: center; gap: 8px; padding: 4px 4px 10px; font-size: 13px; }
+.pending-error { flex: none; margin-bottom: 6px; }
+.settings-content [aria-label="OpenAI settings"] button { cursor: pointer; border: 1px solid var(--secondary); padding: 3px 7px; border-radius: 6px; }
 .settings-content [aria-label="OpenAI settings"] { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; }
 .settings-content [aria-label="OpenAI settings"] form { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
 .settings-content [aria-label="OpenAI settings"] :is(input[type="password"], select) { max-width: 100%; border: 1px solid var(--secondary); background: var(--solid-surface); color: inherit; border-radius: 5px; padding: 4px; }
