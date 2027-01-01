@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod openai;
 mod projects;
 mod screen_capture;
 
@@ -26,7 +27,13 @@ async fn select_capture_region(
 
 fn main() {
     tauri::Builder::default()
+        .manage(openai::Requests::default())
         .invoke_handler(tauri::generate_handler![
+            openai::credential_status,
+            openai::credential_set,
+            openai::credential_delete,
+            openai::openai_start,
+            openai::openai_cancel,
             projects::read_projects,
             projects::write_projects,
             projects::read_capture,
