@@ -60,6 +60,7 @@ button:disabled { opacity: .65; }
 .project-error { margin-top: 10px; padding: 8px; border: 1px solid currentColor; border-radius: 6px; font-size: 12px; }
 .project-list { display: flex; flex: 1; min-height: 0; flex-direction: column; }
 .project-heading { display: flex; align-items: center; gap: 12px; }
+.project-heading > .action-icon { --icon-size: 16px; width: 28px; height: 28px; }
 .project-menu button, .dialog button, .project-item form button { cursor: pointer; }
 .project-list input { min-width: 0; padding: 8px; border: 1px solid var(--secondary); border-radius: 6px; background: var(--prompt); color: inherit; font: inherit; }
 .project-items { flex: 1; overflow-y: auto; }
@@ -95,6 +96,7 @@ button:disabled { opacity: .65; }
 .remove-capture { --icon-size: 12px; position: absolute; right: 0; top: 0; transform: translate(50%, -50%); z-index: 1; width: 20px; height: 20px; background: #222; color: white; opacity: 0; pointer-events: none; }
 .draft-capture:hover .remove-capture, .draft-capture:focus-within .remove-capture { opacity: 1; pointer-events: auto; }
 @media (hover: none) { .remove-capture { opacity: 1; pointer-events: auto; } }
+.glass:has(.capture-viewer) .remove-capture { visibility: hidden; }
 .draft-capture > button:first-child:focus-visible { outline: 2px solid #5caaff; outline-offset: 2px; }
 .select-capture { align-self: flex-start; margin: 0 0 8px 10px; font-size: 22px; }
 .capture-image { position: relative; display: inline-block; line-height: 0; max-width: 100%; }

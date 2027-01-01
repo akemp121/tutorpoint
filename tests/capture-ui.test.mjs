@@ -23,6 +23,7 @@ test("viewer supports keyboard dismissal and restores the invoking thumbnail", a
   assert.match(app, /viewerTrigger\.current\?\.focus\(\)/);
   assert.match(app, /aria-label="Close screenshot viewer"[^>]*><CloseIcon \/>/);
   assert.doesNotMatch(app, /Images do not restore or control/);
+  assert.match(css, /\.glass:has\(\.capture-viewer\) \.remove-capture \{ visibility: hidden; \}/);
   assert.match(css, /max-height: calc\(100vh - 68px\); object-fit: contain/);
 });
 
@@ -36,5 +37,6 @@ test("pinned chrome and inner scroll panes remain separated; Send and Back share
   assert.match(app, /className="round-icon action-icon send"[^>]*><ArrowIcon \/>/);
   assert.equal([...app.matchAll(/className="round-icon action-icon" aria-label="Back"[^\n]+><ArrowIcon direction="left" \/><\/button>/g)].length, 2);
   assert.match(css, /\.round-icon \{ display: grid; place-items: center/);
+  assert.match(css, /\.project-heading > \.action-icon \{[^}]*width: 28px; height: 28px/);
   assert.match(app, /event\.key === "Enter" && !event\.shiftKey/);
 });
