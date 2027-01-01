@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { CaptureAttachment } from "./capture";
 import type { TutoringDirective } from "./tutoring";
 import { parseTutoring, readableTutoringPartial, tutoringInstructions } from "./tutoringProtocol";
+import type { ExtendedTutoringDirective, TutoringCallout } from "./tutoringProtocol";
 
 export interface AiOptions {
   model: string;
@@ -11,7 +12,7 @@ export interface AiOptions {
 }
 export type ContextItem = Record<string, unknown>;
 export interface Citation { url: string; title: string; startIndex?: number; endIndex?: number }
-export interface Answer { text: string; citations: Citation[]; context: ContextItem[]; inputTokens?: number; tutoring?: TutoringDirective }
+export interface Answer { text: string; citations: Citation[]; context: ContextItem[]; inputTokens?: number; tutoring?: ExtendedTutoringDirective; callout?: TutoringCallout }
 
 type Json = Record<string, any>;
 interface TransportEvent { requestId: string; type: "event" | "done" | "error" | "cancelled"; data: Json | null }
@@ -23,7 +24,7 @@ export function makeUserItem(text: string, attachments: CaptureAttachment[]): Co
   return { role: "user", content: [
     { type: "input_text", text },
     ...attachments.flatMap((capture, i) => [
-      { type: "input_text", text: `Screenshot ${i + 1}: full enabled desktop${capture.region ? "; the outlined area marks my focus" : ""}.` },
+      { type: "input_text", text: `Screenshot ${i + 1} (captureId: ${capture.id}): full enabled desktop${capture.region ? "; the outlined area marks my focus" : ""}.` },
       { type: "input_image", captureId: capture.id, detail: "high" },
     ]),
   ] };
@@ -186,7 +187,7 @@ function ensureTransportListener() {
   return transportListener;
 }
 
-async function request(endpoint: "responses" | "responses/compact", body: object, control: TurnControl): Promise<Json> {
+export async function requestOpenAi(endpoint: "responses" | "responses/compact", body: object, control: TurnControl): Promise<Json> {
   const requestId = crypto.randomUUID();
   let outcome: Json | undefined;
   let searching = 0;
@@ -276,13 +277,14 @@ export async function streamAnswer(options: AiOptions, history: ContextItem[], u
 
 export async function streamTutoringAnswer(options: AiOptions, history: ContextItem[], user: ContextItem,
     images: Map<string, string>, latestUsage: number | undefined, control: TurnControl, context: string,
-    validatePlan?: (plan: Extract<TutoringDirective, { kind: "plan" }>) => void): Promise<Answer> {
-  return streamAnswerInternal(options, history, user, images, latestUsage, control, { context, validatePlan });
+    validatePlan?: (plan: Extract<TutoringDirective, { kind: "plan" }>) => void,
+    validateDirective?: (directive: ExtendedTutoringDirective) => void): Promise<Answer> {
+  return streamAnswerInternal(options, history, user, images, latestUsage, control, { context, validatePlan, validateDirective });
 }
 
 async function streamAnswerInternal(options: AiOptions, history: ContextItem[], user: ContextItem,
     images: Map<string, string>, latestUsage: number | undefined, control: TurnControl,
-    tutoring?: { context: string; validatePlan?: (plan: Extract<TutoringDirective, { kind: "plan" }>) => void }): Promise<Answer> {
+    tutoring?: { context: string; validatePlan?: (plan: Extract<TutoringDirective, { kind: "plan" }>) => void; validateDirective?: (directive: ExtendedTutoringDirective) => void }): Promise<Answer> {
   let prior = history;
   let compacted = false;
   const compact = async () => {
@@ -293,7 +295,7 @@ async function streamAnswerInternal(options: AiOptions, history: ContextItem[], 
     validateImageBudget(input);
     let result: Json;
     try {
-      result = await request("responses/compact", { model: options.model, input,
+      result = await requestOpenAi("responses/compact", { model: options.model, input,
         instructions: tutorInstructions, reasoning: { effort: options.effort } }, control);
     } catch (error) {
       if (control.signal.aborted) throw error;
@@ -329,7 +331,7 @@ async function streamAnswerInternal(options: AiOptions, history: ContextItem[], 
       control.onUpdate?.(update);
     } };
     let response: Json;
-    try { response = await request("responses", payload, tutoringControl); }
+    try { response = await requestOpenAi("responses", payload, tutoringControl); }
     catch (error) {
       const interruptedText = readableTutoringPartial(buffered);
       if (interruptedText) control.onUpdate?.({ interruptedText });
@@ -345,8 +347,13 @@ async function streamAnswerInternal(options: AiOptions, history: ContextItem[], 
       const parse = () => {
         const parsed = parseTutoring(answer.text);
         if (parsed.tutoring?.kind === "plan") tutoring.validatePlan?.(parsed.tutoring);
+        if (parsed.tutoring) tutoring.validateDirective?.(parsed.tutoring);
         answer.text = parsed.text;
         answer.tutoring = parsed.tutoring;
+        // Only the latest supplied image can be considered for a callout. Placement
+        // still requires independently verified freshness and native geometry.
+        const currentCaptures = Array.isArray(user.content) ? user.content.filter((part: ContextItem) => part?.type === "input_image" && typeof part.captureId === "string") : [];
+        answer.callout = parsed.callout?.captureId === currentCaptures[currentCaptures.length - 1]?.captureId ? parsed.callout : undefined;
       };
       try { parse(); }
       catch {
@@ -354,10 +361,10 @@ async function streamAnswerInternal(options: AiOptions, history: ContextItem[], 
         const originalCitations = answer.citations;
         try {
           buffered = "";
-          const repairInput = materialize([...answer.context, makeUserItem("The previous reply did not fit the tutoring protocol or the current plan state. Return a valid reply under the supplied instructions. Use plain Markdown if the requested plan change is not supported. Do not repeat web searches.", [])], images);
+          const repairInput = materialize([...answer.context, makeUserItem("The previous reply did not fit the tutoring protocol or the current plan state. Return a valid reply under the supplied instructions. Preserve completed work and return a safe revision or plain Markdown when appropriate. Do not repeat web searches.", [])], images);
           validateImageBudget(repairInput);
           const repair = streamPayload({ ...options, webSearch: false }, repairInput);
-          response = await request("responses", { ...repair, instructions: payload.instructions }, tutoringControl);
+          response = await requestOpenAi("responses", { ...repair, instructions: payload.instructions }, tutoringControl);
           answer = readAnswer(response, items);
           searchFailed ||= response.searchFailed;
           if (!answer.text.trim()) throw new Error("Empty repair response.");
@@ -370,7 +377,7 @@ async function streamAnswerInternal(options: AiOptions, history: ContextItem[], 
           throw new Error("TutorPoint could not prepare valid guidance. " + aiError(error) + " Please retry.");
         }
       }
-      if (answer.tutoring) answer.citations = answer.citations.map(({ url, title }) => ({ url, title }));
+      if (answer.tutoring || response.output?.some((item: ContextItem) => Array.isArray(item.content) && item.content.some((part: ContextItem) => typeof part.text === "string" && part.text.trimStart().startsWith("TUTORING_DIRECTIVE")))) answer.citations = answer.citations.map(({ url, title }) => ({ url, title }));
     }
     if (searchFailed) answer.text += "\n\nWeb search failed; this response uses the information already available.";
     // Reported usage can include the pre-compaction prefix; don't use it to force a second immediate compaction.
@@ -395,6 +402,6 @@ async function streamAnswerInternal(options: AiOptions, history: ContextItem[], 
 }
 
 export async function generateTitle(options: AiOptions, firstPrompt: string, signal: AbortSignal) {
-  const response = await request("responses", streamPayload(options, [makeUserItem(firstPrompt.slice(0, 8000), [])], true), { signal });
+  const response = await requestOpenAi("responses", streamPayload(options, [makeUserItem(firstPrompt.slice(0, 8000), [])], true), { signal });
   return readAnswer(response, []).text.replace(/\s+/g, " ").replace(/^["“]+|["”]+$/g, "").trim().slice(0, 100);
 }

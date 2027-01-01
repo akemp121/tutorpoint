@@ -70,5 +70,35 @@ test('tutoring transport repairs malformed guidance once, preserves sources, and
     assert.ok(cancellations.includes(starts[5].requestId));
     assert.equal(starts.length, 6, 'stopping repair does not retry');
     assert.ok(stoppedUpdates.every(update => !('text' in update)));
+
+    const capture = { id: 'current', width: 100, height: 100 };
+    const screenUser = makeUserItem('Check this', [capture]);
+    const response = streamTutoringAnswer(options, [], screenUser, new Map([['current', 'data:image/png;base64,AA']]), undefined,
+      { signal: new AbortController().signal }, 'active');
+    await tick();
+    assert.ok(starts[6].body.input[0].content.some(part => part.text?.includes('captureId: current')));
+    const callout = { captureId: 'current', label: 'Menu', confidence: 0.8, rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } };
+    complete(6, `TUTORING_DIRECTIVE ${JSON.stringify({ kind: 'answer', text: 'The menu is visible.', callout })}`,
+      [{ type: 'url_citation', url: 'https://example.com', start_index: 0, end_index: 4 }]);
+    const grounded = await response;
+    assert.equal(grounded.text, 'The menu is visible.');
+    assert.deepEqual(grounded.callout, callout);
+    assert.equal(grounded.citations[0].startIndex, undefined);
+
+    const stale = streamTutoringAnswer(options, [], screenUser, new Map([['current', 'data:image/png;base64,AA']]), undefined,
+      { signal: new AbortController().signal }, 'active');
+    await tick();
+    complete(7, `TUTORING_DIRECTIVE ${JSON.stringify({ kind: 'answer', text: 'Visible.', callout: { ...callout, captureId: 'old' } })}`);
+    assert.equal((await stale).callout, undefined);
+
+    const validated = streamTutoringAnswer(options, [], user, new Map(), undefined,
+      { signal: new AbortController().signal }, 'active', undefined,
+      directive => { if (directive.kind === 'revise') throw Error('unsafe revision'); });
+    await tick();
+    complete(8, 'TUTORING_DIRECTIVE {"kind":"revise","explanation":"Change.","steps":["Try again."]}');
+    await tick();
+    assert.equal(starts.length, 10, 'unsafe revision triggers repair');
+    complete(9, 'Please clarify the current step.');
+    assert.equal((await validated).text, 'Please clarify the current step.');
   } finally { await server.close(); delete globalThis.window; }
 });
