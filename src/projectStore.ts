@@ -36,8 +36,12 @@ export interface Project {
   draftAttachments?: CaptureAttachment[];
   context?: AiContext;
   titleState?: "prompt" | "attempted" | "renamed";
-  /** Standalone screen checks, in capture order. Agent capture is wired in later. */
+  /** Standalone screen checks, retained independently of prompt attachments. */
   screenChecks?: CaptureAttachment[];
+  /** ID of the most recently selected screen evidence, not a freshness guarantee. */
+  latestScreenCaptureId?: string;
+  pendingPostDoneCheck?: boolean;
+  postDoneCheckInterrupted?: boolean;
 }
 
 export interface ProjectState {
@@ -80,16 +84,42 @@ function validPrompt(prompt: ProjectPrompt): boolean {
       [c.startIndex, c.endIndex].every(index => index === undefined || (Number.isSafeInteger(index) && index >= 0))))));
 }
 
+/** Retain a standalone check and select it as the current historical evidence. */
+export function recordScreenCheck(project: Project, capture: CaptureAttachment): void {
+  project.screenChecks = [...(project.screenChecks ?? []), capture];
+  project.latestScreenCaptureId = capture.id;
+}
+
+/** Select the newest capture in a submitted prompt; ties retain attachment order. */
+export function selectSubmittedScreenCapture(project: Project, prompt: ProjectPrompt): void {
+  const latest = prompt.attachments?.reduce<CaptureAttachment | undefined>(
+    (selected, capture) => !selected || capture.capturedAt > selected.capturedAt ? capture : selected, undefined,
+  );
+  if (latest) project.latestScreenCaptureId = latest.id;
+}
+
+/** Resolve only retained evidence; an absent pointer on legacy projects stays absent. */
+export function latestScreenCapture(project: Project): CaptureAttachment | undefined {
+  if (!project.latestScreenCaptureId) return undefined;
+  return [...(project.screenChecks ?? []), ...project.prompts.flatMap(prompt => prompt.attachments ?? [])]
+    .find(capture => capture.id === project.latestScreenCaptureId);
+}
+
 /** A desktop restart never incurs an automatic replay or discards a recoverable draft. */
 export function recoverInterrupted(state: ProjectState): ProjectState {
   const error = "TutorPoint closed before the response finished. You can edit and send again.";
   let changed = false;
   const projects = state.projects.map(project => {
+    let recovered = project;
+    if (project.pendingPostDoneCheck) {
+      changed = true;
+      recovered = { ...recovered, pendingPostDoneCheck: false, postDoneCheckInterrupted: true };
+    }
     const prompt = project.prompts[project.prompts.length - 1];
     const response = prompt?.response;
-    if (!prompt || response?.status !== "streaming") return project;
+    if (!prompt || response?.status !== "streaming") return recovered;
     changed = true;
-    return { ...project, draft: prompt.text, draftAttachments: prompt.attachments ?? [], prompts: [
+    return { ...recovered, draft: prompt.text, draftAttachments: prompt.attachments ?? [], prompts: [
       ...project.prompts.slice(0, -1), { ...prompt, response: { ...response, status: "interrupted" as const, error } },
     ] };
   });
@@ -115,6 +145,9 @@ function parseState(raw: string): ProjectState {
         typeof project.name !== "string" || typeof project.draft !== "string" ||
         !validAttachments(project.draftAttachments) || !validAttachments(project.screenChecks) ||
         !Array.isArray(project.prompts) || project.prompts.length === 0 || !project.prompts.every(validPrompt) ||
+        (project.latestScreenCaptureId !== undefined && (typeof project.latestScreenCaptureId !== "string" || !project.latestScreenCaptureId || !latestScreenCapture(project))) ||
+        (project.pendingPostDoneCheck !== undefined && typeof project.pendingPostDoneCheck !== "boolean") ||
+        (project.postDoneCheckInterrupted !== undefined && typeof project.postDoneCheckInterrupted !== "boolean") ||
         (project.tutoring !== undefined && !validTutoring(project.tutoring, project.prompts.length)) ||
         project.prompts.slice(0, -1).some(prompt => prompt.response?.status === "streaming") ||
         (project.titleState !== undefined && !["prompt", "attempted", "renamed"].includes(project.titleState)) ||
@@ -187,6 +220,7 @@ export function createProjectStore(storage: ProjectStorage) {
         id: crypto.randomUUID(), name: `Project ${number}`,
         prompts: [{ text: prompt, submittedAt: new Date().toISOString(), attachments: state.blankDraftAttachments ?? [] }], draft: "", draftAttachments: [],
       };
+      selectSubmittedScreenCapture(project, project.prompts[0]);
       state.projects.push(project);
       state.activeProjectId = project.id;
       state.blankDraft = "";
