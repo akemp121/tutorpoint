@@ -95,7 +95,28 @@ button:disabled { opacity: .65; }
 .conversation-prompt { margin-bottom: 12px; padding: 10px; border-radius: 10px; background: var(--prompt); }
 .conversation .conversation-prompt p { padding: 0; background: none; }
 .submitted-captures { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
-.capture-viewer { display: flex; flex-direction: column; gap: 10px; max-height: calc(100% - 32px); overflow: auto; }
-.capture-viewer > button { align-self: flex-end; }
-.capture-viewer .capture-image img { max-height: 65vh; width: auto; max-width: 100%; object-fit: contain; }
-.capture-viewer p { font-size: 12px; }
+
+/* Only content panes scroll; window chrome and headings remain in place. */
+html, body, #root { overflow: hidden; }
+.glass > h1, .project-heading, .footer, .guidance { flex: none; }
+.settings { overflow: hidden; gap: 0; }
+.settings-content { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; }
+.settings-content > button { align-self: flex-start; text-decoration: underline; }
+.project-items, .conversation { min-height: 0; }
+.draft-captures { flex: 0 1 auto; min-height: 0; overflow: auto; padding: 6px 10px; }
+.draft-capture > button:first-child { width: 62px; height: 62px; border-radius: 6px; }
+.draft-capture .capture-image, .draft-capture .capture-image img { height: 100%; }
+.draft-capture .capture-image img { object-fit: cover; }
+.draft-capture > button:first-child > span:last-child { background: rgba(0,0,0,.5); opacity: .8; border-radius: 0 4px 0 0; font-size: 11px; }
+.remove-capture { right: 2px; top: 2px; width: 20px; height: 20px; line-height: 20px; opacity: 0; }
+.draft-capture:hover .remove-capture, .draft-capture:focus-within .remove-capture { opacity: 1; }
+@media (hover: none) { .remove-capture { opacity: 1; } }
+.capture-viewer { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; width: max-content; max-width: calc(100% - 32px); max-height: calc(100% - 32px); }
+.capture-viewer > button { flex: none; width: 28px; height: 28px; padding: 0; border-radius: 50%; background: var(--solid-surface); font-size: 22px; line-height: 28px; }
+.capture-viewer .capture-image { min-height: 0; overflow: hidden; border-radius: 6px; }
+.capture-viewer .capture-image img { display: block; width: auto; max-width: 100%; max-height: calc(100vh - 68px); object-fit: contain; }
+.send { display: grid; place-items: center; padding: 0; }
+.send svg { width: 20px; height: 20px; }
+.send:not(:disabled):hover { filter: brightness(.85); }
+.send:focus-visible, .capture-viewer > button:focus-visible, .draft-capture button:focus-visible { outline: 2px solid #5caaff; outline-offset: 2px; }
+.send:disabled { opacity: .45; }

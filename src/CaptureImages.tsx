@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { CaptureAttachment } from "./capture";
 
-export function CaptureImage({ attachment, projectId, onError }: { attachment: CaptureAttachment; projectId: string | null; onError: () => void }) {
+export function CaptureImage({ attachment, projectId, onError, showBoundary = true }: { attachment: CaptureAttachment; projectId: string | null; onError: () => void; showBoundary?: boolean }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -21,5 +21,5 @@ export function CaptureImage({ attachment, projectId, onError }: { attachment: C
   }, [attachment.id, projectId, onError]);
   if (!url || failed) return <span className="capture-image-loading">{failed ? "Image unavailable" : "Loading…"}</span>;
   const region = attachment.region;
-  return <span className="capture-image"><img src={url} alt="Captured desktop" onError={() => { setFailed(true); onError(); }} />{region && <span className="capture-boundary" style={{ left: `${region.x / attachment.width * 100}%`, top: `${region.y / attachment.height * 100}%`, width: `${region.width / attachment.width * 100}%`, height: `${region.height / attachment.height * 100}%` }} />}</span>;
+  return <span className="capture-image"><img src={url} alt="Captured desktop" onError={() => { setFailed(true); onError(); }} />{showBoundary && region && <span className="capture-boundary" style={{ left: `${region.x / attachment.width * 100}%`, top: `${region.y / attachment.height * 100}%`, width: `${region.width / attachment.width * 100}%`, height: `${region.height / attachment.height * 100}%` }} />}</span>;
 }

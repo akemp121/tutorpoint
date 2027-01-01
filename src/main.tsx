@@ -40,6 +40,26 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const [monitors, setMonitors] = useState<CaptureMonitor[]>([]);
   const [monitorError, setMonitorError] = useState(false);
   const [viewer, setViewer] = useState<{ attachment: CaptureAttachment; projectId: string | null } | null>(null);
+  const viewerTrigger = useRef<HTMLButtonElement | null>(null);
+  const viewerClose = useRef<HTMLButtonElement | null>(null);
+  function openViewer(attachment: CaptureAttachment, projectId: string | null, trigger: HTMLButtonElement) {
+    viewerTrigger.current = trigger;
+    setViewer({ attachment, projectId });
+  }
+  function closeViewer() {
+    setViewer(null);
+    viewerTrigger.current?.focus();
+  }
+  useEffect(() => {
+    if (!viewer) return;
+    viewerClose.current?.focus();
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") { event.preventDefault(); closeViewer(); }
+      if (event.key === "Tab") { event.preventDefault(); viewerClose.current?.focus(); }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [viewer]);
   const imageError = useCallback(() => setError("A screenshot could not be read."), []);
   function setBusyState(value: boolean) { busyRef.current = value; setBusy(value); }
   async function refreshMonitors() {
@@ -168,13 +188,14 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     {error && <div className="project-error" role="alert">{error}</div>}
     {view === "settings" ? <section className="settings" aria-label="Settings">
       <div className="project-heading"><button aria-label="Back" onClick={() => setView("prompt")}>←</button><h1>Settings</h1></div>
-      <label><input type="checkbox" checked={settings.automaticCapture} onChange={event => changeSettings({ ...settings, automaticCapture: event.target.checked })} /> Automatic capture</label>
+      <div className="settings-content"><label><input type="checkbox" checked={settings.automaticCapture} onChange={event => changeSettings({ ...settings, automaticCapture: event.target.checked })} /> Automatic capture</label>
       <label><input type="checkbox" checked={settings.visualCallouts} onChange={event => changeSettings({ ...settings, visualCallouts: event.target.checked })} /> Visual callouts</label>
       <p>Automatic captures and visual callouts will be used when AI guidance is available.</p>
       <h2>Capture monitors</h2><button onClick={() => void refreshMonitors()}>Refresh monitors</button>
       {monitorError && <p>Monitors unavailable.</p>}
       {!monitorError && monitors.length === 0 && <p>No connected monitors.</p>}
       {monitors.map(monitor => <label key={monitor.id}><input type="checkbox" checked={!settings.disabledMonitorIds.includes(monitor.id)} onChange={event => changeSettings({ ...settings, disabledMonitorIds: event.target.checked ? settings.disabledMonitorIds.filter(id => id !== monitor.id) : [...settings.disabledMonitorIds, monitor.id] })} /> {monitor.name}</label>)}
+      </div>
     </section> : view === "projects" ? <section className="project-list" aria-label="Projects">
       <div className="project-heading"><button aria-label="Back" onClick={() => { setView("prompt"); setMenu(null); }}>←</button><h1>Projects</h1></div>
       <input aria-label="Search projects" placeholder="Search projects" value={search} onChange={event => setSearch(event.target.value)} />
@@ -187,17 +208,17 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       </div>
     </section> : <>
       <h1>{active ? active.name : "What do you need help with?"}</h1>
-      {active && <div className="conversation" aria-label="Conversation">{active.prompts.map((prompt, index) => <div className="conversation-prompt" key={index}><p>{prompt.text}</p><div className="submitted-captures">{(prompt.attachments ?? []).map((attachment, number) => <button key={attachment.id} aria-label={`View submitted screenshot ${number + 1}`} onClick={() => setViewer({ attachment, projectId: active.id })}><CaptureImage attachment={attachment} projectId={active.id} onError={imageError} /></button>)}</div></div>)}</div>}
+      {active && <div className="conversation" aria-label="Conversation">{active.prompts.map((prompt, index) => <div className="conversation-prompt" key={index}><p>{prompt.text}</p><div className="submitted-captures">{(prompt.attachments ?? []).map((attachment, number) => <button key={attachment.id} aria-label={`View submitted screenshot ${number + 1}`} onClick={event => openViewer(attachment, active.id, event.currentTarget)}><CaptureImage attachment={attachment} projectId={active.id} onError={imageError} /></button>)}</div></div>)}</div>}
       <section className="prompt" aria-label="Task prompt">
         <textarea aria-label="Describe your task" placeholder="Describe what you'd like to do..." value={draft} disabled={!state} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }} />
-        <div className="draft-captures">{attachments.map((attachment, index) => <div className="draft-capture" key={attachment.id}><button aria-label={`View screenshot ${index + 1}`} onClick={() => setViewer({ attachment, projectId: active?.id ?? null })}><CaptureImage attachment={attachment} projectId={active?.id ?? null} onError={imageError} /><span>{index + 1}</span></button><button className="remove-capture" aria-label={`Remove screenshot ${index + 1}`} onClick={() => void removeAttachment(attachment.id)}>×</button></div>)}</div>
+        <div className="draft-captures">{attachments.map((attachment, index) => <div className="draft-capture" key={attachment.id}><button aria-label={`View screenshot ${index + 1}`} onClick={event => openViewer(attachment, active?.id ?? null, event.currentTarget)}><CaptureImage attachment={attachment} projectId={active?.id ?? null} onError={imageError} showBoundary={false} /><span>{index + 1}</span></button><button className="remove-capture" aria-label={`Remove screenshot ${index + 1}`} onClick={() => void removeAttachment(attachment.id)}>×</button></div>)}</div>
         <button className="select-capture" aria-label="Select screen region" disabled={!state} onClick={() => void selectRegion()}>▧</button>
-        <button className="send" aria-label="Send task" disabled={!state || !!active || !draft.trim()} onClick={send}>→</button>
+        <button className="send" aria-label="Send task" disabled={!state || !!active || !draft.trim()} onClick={send}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg></button>
       </section>
       <section className="guidance" aria-label="Guidance"><span>Guidance will appear here</span><div className="steps" aria-label="Step controls"><button disabled aria-label="Previous step">←</button><button disabled aria-label="Next step">→</button><button disabled>Done</button></div></section>
     </>}
     <nav className="footer" aria-label="Projects and settings"><button disabled={!state} onClick={() => { setView("projects"); setMenu(null); }}>▱ &nbsp; Projects</button><button onClick={() => { setView("settings"); void refreshMonitors(); }}>⚙ &nbsp; Settings</button><button disabled={!state} onClick={() => { update(previous => ({ ...previous, activeProjectId: null })); setView("prompt"); setMenu(null); }}>＋ &nbsp; New Project</button></nav>
-    {viewer && <div className="dialog-backdrop"><div className="dialog capture-viewer" role="dialog" aria-modal="true" aria-label="Screenshot viewer"><button onClick={() => setViewer(null)}>Close</button><CaptureImage attachment={viewer.attachment} projectId={viewer.projectId} onError={imageError} /><p>Images do not restore or control the target application.</p></div></div>}
+    {viewer && <div className="dialog-backdrop"><div className="capture-viewer" role="dialog" aria-modal="true" aria-label="Screenshot viewer"><button ref={viewerClose} aria-label="Close screenshot viewer" onClick={closeViewer}>×</button><CaptureImage attachment={viewer.attachment} projectId={viewer.projectId} onError={imageError} /></div></div>}
     {deleteProject && <div className="dialog-backdrop"><div className="dialog" role="dialog" aria-modal="true" aria-labelledby="delete-title"><h2 id="delete-title">Delete {deleteProject.name}?</h2><p>This deletion is permanent.</p><div><button onClick={() => setDeleting(null)}>Cancel</button><button onClick={() => void confirmDelete(deleteProject.id)}>Delete</button></div></div></div>}
   </main>;
 }
