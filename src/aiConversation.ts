@@ -155,9 +155,28 @@ function transportError(error: unknown) {
   return new Error(message);
 }
 
+// Keep one callback for the webview lifetime: native event delivery can already
+// be queued when an individual request completes, fails, or is stopped.
+const transportHandlers = new Map<string, (event: TransportEvent) => void>();
+let transportListener: Promise<() => void> | undefined;
+let transportPageClosed = false;
+function ensureTransportListener() {
+  if (!transportListener) {
+    transportListener = listen<TransportEvent>("openai-event", ({ payload }) => {
+      transportHandlers.get(payload.requestId)?.(payload);
+    }).catch(error => { transportListener = undefined; throw error; });
+    if (typeof window !== "undefined") window.addEventListener("pagehide", () => {
+      transportPageClosed = true;
+      for (const requestId of transportHandlers.keys()) void invoke("openai_cancel", { requestId }).catch(() => {});
+      transportHandlers.clear();
+      void transportListener?.then(unlisten => unlisten()).catch(() => {});
+    }, { once: true });
+  }
+  return transportListener;
+}
+
 async function request(endpoint: "responses" | "responses/compact", body: object, control: TurnControl): Promise<Json> {
   const requestId = crypto.randomUUID();
-  let unlisten: (() => void) | undefined;
   let outcome: Json | undefined;
   let searching = 0;
   let searchFailed = false;
@@ -167,8 +186,10 @@ async function request(endpoint: "responses" | "responses/compact", body: object
   const abort = () => { void invoke("openai_cancel", { requestId }).catch(() => {}); reject(new Error("Response stopped.")); };
   if (control.signal.aborted) throw new Error("Response stopped.");
   try {
-    unlisten = await listen<TransportEvent>("openai-event", ({ payload }) => {
-      if (payload.requestId !== requestId || control.signal.aborted) return;
+    await ensureTransportListener();
+    if (transportPageClosed || control.signal.aborted) throw new Error("Response stopped.");
+    transportHandlers.set(requestId, payload => {
+      if (control.signal.aborted) return;
       const data = payload.data;
       if (payload.type === "error") { reject(transportError(data)); return; }
       if (payload.type === "cancelled") { reject(new Error("Response stopped.")); return; }
@@ -200,11 +221,11 @@ async function request(endpoint: "responses" | "responses/compact", body: object
     if (control.signal.aborted) throw new Error("Response stopped.");
     control.signal.addEventListener("abort", abort, { once: true });
     void invoke("openai_start", { requestId, endpoint, body }).then(() => {
-      if (control.signal.aborted) void invoke("openai_cancel", { requestId }).catch(() => {});
+      if (control.signal.aborted || transportPageClosed) void invoke("openai_cancel", { requestId }).catch(() => {});
     }, error => reject(transportError(error)));
     return await result;
   } finally {
-    unlisten?.();
+    transportHandlers.delete(requestId);
     control.signal.removeEventListener("abort", abort);
   }
 }
