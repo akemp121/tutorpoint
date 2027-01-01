@@ -115,7 +115,8 @@ try {
   assert.equal(await byRole('button', 'Previous step').isEnabled(), true);
   await page.evaluate(() => { window.__finishSmokeAnswer(); delete window.__finishSmokeAnswer; });
   await wait(page.getByText('An inline answer.'));
-  await byRole('button', 'Return to guidance').click();
+  assert.equal(await byRole('button', 'Return to guidance').count(), 0);
+  await guidance.scrollIntoViewIfNeeded();
   await wait(guidance.getByText('Step 2 of 2'));
   await byRole('button', 'Previous step').click();
   await wait(guidance.getByText('Step 1 of 2'));

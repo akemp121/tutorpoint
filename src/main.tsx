@@ -75,7 +75,6 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const partialCheckpoints = useRef(new Map<string, () => void>());
   const conversation = useRef<HTMLDivElement | null>(null);
   const latestTurn = useRef<HTMLElement | null>(null);
-  const guidancePanel = useRef<HTMLDivElement | null>(null);
   const [savingStep, setSavingStep] = useState<string | null>(null);
   const followConversation = useRef(true);
   const anchoredTurn = useRef("");
@@ -525,7 +524,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
               </div>}
             </article>}
             {historical && <HistoricalTutoringPlan overview={historical.overview} steps={historicalSteps.map(text => ({ text }))} presentedCount={Math.min(historicalSteps.length, historical.completed + 1)} completed={historical.completed === historicalSteps.length} />}
-            {isPlanAnchor && <div ref={guidancePanel} tabIndex={-1}><TutoringGuidance steps={steps.map(text => ({ text }))} viewedIndex={plan.viewed} presentedCount={Math.min(steps.length, plan.completed + 1)} completed={plan.completed === steps.length} doneDisabled={composerLocked || savingStep === scope} onViewStep={index => viewStep(index < plan.viewed ? -1 : 1)} onDone={() => void doneStep()} /></div>}
+            {isPlanAnchor && <TutoringGuidance steps={steps.map(text => ({ text }))} viewedIndex={plan.viewed} presentedCount={Math.min(steps.length, plan.completed + 1)} completed={plan.completed === steps.length} doneDisabled={composerLocked || savingStep === scope} onViewStep={index => viewStep(index < plan.viewed ? -1 : 1)} onDone={() => void doneStep()} />}
           </section>;
         })}</div>}
         {pending?.status === "failed" && <div className="response-failed pending-error"><small>Response did not complete</small>{pending.error && !dismissedErrors.has(`${pending.id}:${pending.prompt.submittedAt}`) && <DismissibleError message={pending.error} onDismiss={() => dismissError(`${pending.id}:${pending.prompt.submittedAt}`)} />}</div>}
@@ -534,7 +533,6 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
           <div className="draft-captures">{attachments.map((attachment, index) => <div className="draft-capture" key={attachment.id}><button aria-label={`View screenshot ${index + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} showBoundary={false} /><span>{index + 1}</span></button><button className="round-icon remove-capture" aria-label={`Remove screenshot ${index + 1}`} disabled={composerLocked} onClick={() => void removeAttachment(attachment.id)}><CloseIcon /></button></div>)}</div>
           <div className="composer-actions">
             <button className="select-capture" aria-label="Select screen region" disabled={!state || composerLocked} onClick={() => void selectRegion()}>▧</button>
-            {planAnchor !== undefined && planAnchor < prompts.length - 1 && <button type="button" className="tutoring-return" onClick={() => { guidancePanel.current?.scrollIntoView({ block: "start" }); guidancePanel.current?.focus({ preventScroll: true }); }}>Return to guidance</button>}
             <button className="round-icon action-icon send" type="button" aria-label={currentActivity ? "Stop response" : "Send task"} disabled={currentActivity ? currentActivity.stopping : !state || composerLocked || !draft.trim()} onClick={() => { if (currentActivity && runId) stopRun(runId); else void send(); }}>{currentActivity ? <StopIcon /> : <ArrowIcon />}</button>
           </div>
         </section>

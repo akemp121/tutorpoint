@@ -1,8 +1,7 @@
 .tutoring-guidance, .tutoring-history { min-width: 0; margin: 0 4px 12px; }
 .tutoring-step-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tutoring-navigation { display: flex; gap: 4px; }
-.tutoring-navigation button, .tutoring-done, .tutoring-return { cursor: pointer; border: 1px solid var(--secondary); border-radius: 6px; padding: 3px 8px; color: inherit; background: var(--solid-surface); }
-.tutoring-return { font-size: .8rem; }
+.tutoring-navigation button, .tutoring-done { cursor: pointer; border: 1px solid var(--secondary); border-radius: 6px; padding: 3px 8px; color: inherit; background: var(--solid-surface); }
 .tutoring-navigation button:disabled, .tutoring-done:disabled { cursor: default; opacity: .55; }
 .tutoring-completed { margin: 0 0 6px; }
 .tutoring-history summary { cursor: pointer; }
