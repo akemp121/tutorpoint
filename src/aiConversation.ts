@@ -54,9 +54,10 @@ async function markedImage(scope: string | null, attachment: CaptureAttachment) 
   } finally { image.close(); }
 }
 
-export async function prepareImages(scope: string | null, attachments: CaptureAttachment[]): Promise<Map<string, string>> {
+export async function prepareImages(scope: string | null, attachments: CaptureAttachment[], signal?: AbortSignal): Promise<Map<string, string>> {
   const images = new Map<string, string>();
   for (const [index, attachment] of attachments.entries()) {
+    if (signal?.aborted) throw new Error("Response stopped.");
     try { images.set(attachment.id, await markedImage(scope, attachment)); }
     catch { throw new Error(`Screenshot ${index + 1} is unavailable or corrupt. Remove or recapture it before sending.`); }
   }
@@ -88,7 +89,7 @@ export function validateImageBudget(items: ContextItem[]) {
     if (typeof part.image_url === "string") size += part.image_url.length;
   }
   if (count > maximumImageCount || size > maximumEncodedImages) {
-    throw new Error("The screenshots exceed the request's image count or size limit. Remove screenshots or try smaller captures. This is not an API credit error.");
+    throw new ImageLimit("The screenshots exceed the request's image count or size limit. Remove screenshots or try smaller captures. This is not an API credit error.");
   }
 }
 
@@ -143,10 +144,14 @@ export function streamPayload(options: AiOptions, input: ContextItem[], title = 
 }
 
 class ContextLimit extends Error {}
+class ImageLimit extends Error {}
+class SearchFailure extends Error {}
 function transportError(error: unknown) {
   const message = aiError(error);
   const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
   if (code === "context_length_exceeded" || /context (length|window|limit)|context_length_exceeded/i.test(message)) return new ContextLimit("The conversation exceeds this model’s context limit.");
+  if (code === "image_limit") return new ImageLimit(message);
+  if (code === "web_search_failed") return new SearchFailure(message);
   return new Error(message);
 }
 
@@ -182,7 +187,8 @@ async function request(endpoint: "responses" | "responses/compact", body: object
           searchFailed = true; searching = Math.max(0, searching - 1); control.onUpdate?.({ searching: searching > 0 }); break;
         case "response.completed":
           if (data.response) {
-            resolve({ ...data.response, searchFailed });
+            const failedCall = Array.isArray(data.response.output) && data.response.output.some((item: ContextItem) => item?.type === "web_search_call" && item?.status === "failed");
+            resolve({ ...data.response, searchFailed: searchFailed || failedCall });
           }
           break;
         case "response.failed": case "response.incomplete": case "error":
@@ -245,26 +251,42 @@ export async function streamAnswer(options: AiOptions, history: ContextItem[], u
   };
   if (prior.length && (estimateContext([...prior, user]) > compactThreshold || (latestUsage ?? 0) > compactThreshold)) await compact();
   let began = false;
+  let streamedText = false;
+  let searchDisabled = !options.webSearch;
+  let attemptedSearchFallback = false;
   const send = async () => {
     const items = [...prior, user];
     const input = materialize(items, images);
     validateImageBudget(input);
-    const response = await request("responses", streamPayload(options, input), { ...control, onUpdate(update) {
-      began = true; control.onUpdate?.(update);
+    const response = await request("responses", streamPayload({ ...options, webSearch: !searchDisabled }, input), { ...control, onUpdate(update) {
+      began = true;
+      if ("text" in update) streamedText = true;
+      control.onUpdate?.(update);
     } });
     const answer = readAnswer(response, items);
-    if (response.searchFailed) answer.text += `${answer.text ? "\n\n" : ""}Web search failed; this response uses the information already available.`;
-    if (!answer.text.trim()) throw new Error("OpenAI returned no response text. You can edit and try again.");
+    if (!answer.text.trim()) {
+      if (response.searchFailed) throw new SearchFailure("Web search failed and OpenAI returned no response.");
+      throw new Error("OpenAI returned no response text. You can edit and try again.");
+    }
+    if (response.searchFailed || attemptedSearchFallback) answer.text += "\n\nWeb search failed; this response uses the information already available.";
     // Reported usage can include the pre-compaction prefix; don't use it to force a second immediate compaction.
     if (answer.context[0]?.type === "compaction") answer.inputTokens = undefined;
     return answer;
   };
-  try { return await send(); }
-  catch (error) {
-    // Retry a confirmed context error at most once, and only before text or a search action has started.
-    if (!(error instanceof ContextLimit) || began || compacted || !prior.length || control.signal.aborted) throw error;
-    await compact();
-    return await send();
+  for (;;) {
+    try { return await send(); }
+    catch (error) {
+      if (control.signal.aborted) throw error;
+      if (error instanceof SearchFailure && !searchDisabled && !streamedText) {
+        // A confirmed search failure can be retried once with the tool disabled, never after visible text.
+        searchDisabled = true;
+        attemptedSearchFallback = true;
+        control.onUpdate?.({ searching: false });
+      } else if ((error instanceof ContextLimit || error instanceof ImageLimit) && !began && !compacted && prior.length) {
+        // Compact old context once before retrying a confirmed limit error. Never redo a completed tool action.
+        await compact();
+      } else throw error;
+    }
   }
 }
 

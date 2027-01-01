@@ -253,6 +253,11 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     setBusyState(true);
     try {
       if (!await invoke<boolean>("ai_key_status")) { setError("Add your OpenAI API key in Settings before sending. Your draft is unchanged."); return; }
+      if (settings.automaticCapture) {
+        const available = await refreshMonitors();
+        if (!available) return;
+        if (!available.some(monitor => !settings.disabledMonitorIds.includes(monitor.id))) { setError("No enabled monitor is available. Enable a connected monitor in Settings or turn off automatic capture."); return; }
+      }
       images = await prepareImages(scope, attachments);
       validateImageBudget(materialize([user], images));
       const previous = stateRef.current!;
@@ -282,7 +287,12 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       const ids = usedCaptureIds(history.items);
       if (ids.size && active) {
         const previous = [...new Map(active.prompts.flatMap(item => item.attachments ?? []).filter(c => ids.has(c.id) && !images.has(c.id)).map(c => [c.id, c])).values()];
-        for (const [key, value] of await prepareImages(active.id, previous)) images.set(key, value);
+        try {
+          for (const [key, value] of await prepareImages(active.id, previous, control.signal)) images.set(key, value);
+        } catch (error) {
+          if (control.signal.aborted) throw error;
+          throw new Error("A screenshot from earlier in this project could not be read. Restore the file or start a new project to continue without it.");
+        }
       }
       const answer = await streamAnswer(options, history.items, user, images, history.inputTokens, {
         signal: control.signal,
