@@ -317,7 +317,8 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       // A follow-up under a step has nested offset parents; scroll within the pane.
       panel.scrollTop += latest.getBoundingClientRect().top - panel.getBoundingClientRect().top;
     } else if (followConversation.current && savedPrompts[savedPrompts.length - 1]?.response?.text) {
-      panel.scrollTop = panel.scrollHeight - panel.clientHeight;
+      // A step thread can be above older, unthreaded checkpoints in the pane.
+      panel.scrollTop += Math.max(0, latest.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom);
     }
   }, [turnKey, view, savedPrompts]);
   React.useLayoutEffect(() => {

@@ -26,10 +26,11 @@ try {
   await context.addInitScript(() => {
     const callbacks = new Map(), listeners = new Map();
     let next = 1;
-    window.__captures = 0; window.__callouts = []; window.__postDoneAttempts = 0; window.__releaseRetry = null;
+    window.__captures = 0; window.__callouts = []; window.__decisions = []; window.__postDoneAttempts = 0; window.__releaseRetry = null; window.__alwaysOnTop = false;
     const emit = (requestId, type, data) => {
       for (const [event, callback] of listeners) if (event === 'openai-event') callbacks.get(callback)?.({ event, id: callback, payload: { requestId, type, data } });
     };
+    window.__emitNative = (event, payload) => { const callback = listeners.get(event); if (callback) callbacks.get(callback)?.({ event, id: callback, payload }); };
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener(event) { listeners.delete(event); } };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main', windowLabel: 'main' } },
@@ -49,6 +50,10 @@ try {
             const encoded = canvas.toDataURL('image/png').split(',')[1];
             return Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
           }
+          case 'plugin:window|is_always_on_top': return window.__alwaysOnTop;
+          case 'plugin:window|set_always_on_top': window.__alwaysOnTop = args.value; return;
+          case 'show_visual_diagram': window.__callouts.push({ command, args }); return true;
+          case 'close_visual_callout_item': window.__callouts.push({ command, args }); return;
           case 'show_visual_callout': window.__callouts.push({ command, args }); return true;
           case 'dismiss_visual_callout': window.__callouts.push({ command }); return;
           case 'openai_cancel': return;
@@ -59,9 +64,14 @@ try {
             const prompt = user?.content?.find(part => part.type === 'input_text')?.text ?? '';
             let text;
             if (title) text = 'Screen project';
-            else if (preflight) { const input = JSON.parse(prompt); text = JSON.stringify({ kind: input.phase === 'post_done' || input.prompt === 'Need another tip' ? 'agent_capture' : input.prompt.startsWith('Unrelated') ? 'fresh_project' : 'continue', explanation: 'This is a different task.' }); }
+            else if (preflight) {
+              const input = JSON.parse(prompt); window.__decisions.push(input);
+              if (input.prompt === 'Preflight service failure') { setTimeout(() => emit(args.requestId, 'error', { message: 'Mock preflight failure' }), 10); return; }
+              text = input.prompt === 'Malformed preflight' ? '{invalid' : JSON.stringify({ kind: input.phase === 'post_done' || input.prompt === 'Build plan' || input.prompt === 'Need another tip' ? 'agent_capture' : input.prompt.startsWith('Unrelated') ? 'fresh_project' : 'continue', explanation: 'This is a different task.' });
+            }
+            else if (prompt.includes('Side question about step one')) text = 'Step one follow-up answer.';
             else if (prompt.includes('Build plan')) text = 'TUTORING_DIRECTIVE ' + JSON.stringify({ kind: 'plan', mode: 'new', overview: 'A plan.', steps: ['Open settings.', 'Choose an option.'] });
-            else if (prompt.includes('Please check my screen')) text = 'TUTORING_DIRECTIVE ' + JSON.stringify({ kind: 'answer', text: 'The screenshot is inconclusive.', callout: { captureId: 'capture-1', label: 'Target', confidence: 0.99, rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } } });
+            else if (prompt.includes('Please check my screen')) text = 'TUTORING_DIRECTIVE ' + JSON.stringify({ kind: 'answer', text: 'The screenshot is inconclusive.', callout: { captureId: 'capture-2', label: 'Target', confidence: 0.99, rect: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 } } });
             else if (prompt.includes('marked the previous step Done')) {
               window.__postDoneAttempts++;
               if (window.__postDoneAttempts === 1) { setTimeout(() => emit(args.requestId, 'error', { message: 'Mock analysis failure' }), 10); return; }
@@ -88,36 +98,76 @@ try {
   await page.goto(`http://127.0.0.1:${port}/`);
   const role = (type, name) => page.getByRole(type, { name, exact: true });
   const wait = locator => locator.waitFor({ state: 'visible', timeout: 10000 });
+  const lock = role('button', 'Always on top');
+  await wait(lock);
+  await page.waitForFunction(() => !document.querySelector('button[aria-label="Always on top"]')?.disabled);
+  assert.equal(await lock.getAttribute('aria-pressed'), 'false');
+  await lock.click();
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Always on top"]')?.getAttribute('aria-pressed') === 'true');
+  assert.equal(await page.evaluate(() => window.__alwaysOnTop), true);
+  await lock.click();
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Always on top"]')?.getAttribute('aria-pressed') === 'false');
+  assert.equal(await page.evaluate(() => window.__alwaysOnTop), false);
   const composer = role('textbox', 'Describe your task');
   const send = async text => { await composer.fill(text); await role('button', 'Send task').click(); };
   try { await send('Build plan'); }
   catch (error) { console.error('Page at startup failure:', await page.locator('body').innerText(), errors); throw error; }
   await wait(page.getByText('Step 1 of 2', { exact: true }));
+  assert.equal(await page.evaluate(() => window.__captures), 1, 'initial visual task agent decision captures automatically');
+  assert.ok(await page.evaluate(() => window.__decisions.some(x => x.phase === 'user_prompt' && x.prompt === 'Build plan')), 'initial decision was requested');
+  await send('Side question about step one');
+  await wait(page.getByText('Step one follow-up answer.', { exact: true }));
+  await role('button', 'Return to step 1').click();
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes('Step 1 of 2')), true, 'return focuses step 1 guidance');
+  assert.equal(await page.evaluate(() => window.__captures), 1, 'side question preserves capture count');
+  assert.equal(await role('button', 'Check screen').getAttribute('title'), 'Check screen');
+  assert.equal(await role('button', 'Check screen').locator('svg').count(), 1, 'screen check has an icon');
   await composer.fill('A draft to keep');
   await role('button', 'Check screen').click();
   try { await wait(page.getByText('The screenshot is inconclusive.', { exact: true })); }
   catch (error) { console.error('Page at screen-check failure:', await page.locator('body').innerText()); throw error; }
+  const checkCard = page.getByRole('region', { name: 'Screen check' }).last();
+  assert.equal(await checkCard.getByText('Screen check', { exact: true }).count(), 1);
+  assert.equal(await checkCard.getByRole('status').innerText(), 'Analysis complete');
+  await wait(checkCard.getByRole('button', { name: 'View screen-check screenshot' }).locator('img'));
+  assert.equal(await page.getByText('Please check my screen against the current task and relevant guidance. Assess whether the visible work is on track so far.', { exact: true }).count(), 0, 'synthetic manual check prompt is not displayed');
   assert.equal(await composer.inputValue(), 'A draft to keep', 'dedicated check preserves unrelated draft');
-  assert.equal(await page.evaluate(() => window.__captures), 1);
-  await wait(role('button', 'Dismiss visual callout'));
-  assert.equal(await page.evaluate(() => window.__callouts.filter(x => x.command === 'show_visual_callout').length), 1);
-  const dismissBefore = await page.evaluate(() => window.__callouts.filter(x => x.command === 'dismiss_visual_callout').length);
-  await role('button', 'Dismiss visual callout').click();
-  await page.waitForFunction(n => window.__callouts.filter(x => x.command === 'dismiss_visual_callout').length > n, dismissBefore);
-  await page.waitForFunction(() => JSON.parse(localStorage.getItem('plan6-smoke')).projects[0].screenChecks?.length === 1);
+  assert.equal(await page.evaluate(() => window.__captures), 2);
+  await wait(page.getByText('Dismiss highlights', { exact: true }));
+  const diagram = await page.evaluate(() => window.__callouts.find(x => x.command === 'show_visual_diagram'));
+  assert.equal(diagram.args.captureId, 'capture-2');
+  assert.deepEqual(diagram.args.parts.map(part => part.key), ['part-1']);
+  await page.getByText('Dismiss highlights', { exact: true }).click();
+  await role('button', 'Dismiss highlight 1: Target').click();
+  await page.waitForFunction(() => window.__callouts.some(x => x.command === 'close_visual_callout_item'));
+  assert.deepEqual(await page.evaluate(() => window.__callouts.find(x => x.command === 'close_visual_callout_item').args), { generation: diagram.args.generation, key: 'part-1' });
+  await page.evaluate(generation => window.__emitNative('visual-callout-closed', { generation, key: 'part-1' }), diagram.args.generation);
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('plan6-smoke')).projects[0].screenChecks?.some(check => check.id === 'capture-2'));
   await role('button', 'Done').click();
   await wait(role('button', 'Retry screen analysis'));
   assert.equal(await page.getByText('Choose an option.', { exact: true }).count(), 0, 'next step hidden after failure');
-  assert.equal(await page.evaluate(() => window.__captures), 2);
+  assert.equal(await page.evaluate(() => window.__captures), 3, 'post-Done agent decision captures automatically');
+  assert.ok(await page.evaluate(() => window.__decisions.some(x => x.phase === 'post_done')), 'post-Done decision was requested');
   await role('button', 'Retry screen analysis').click();
   await page.waitForFunction(() => window.__releaseRetry !== null);
   assert.equal(await page.getByText('Choose an option.', { exact: true }).count(), 0, 'next step hidden during retry');
-  assert.equal(await page.evaluate(() => window.__captures), 2, 'retry reuses checkpoint');
+  assert.equal(await page.evaluate(() => window.__captures), 3, 'retry reuses checkpoint');
   await page.evaluate(() => window.__releaseRetry());
   await wait(page.getByText('Choose an option.', { exact: true }));
+  const history = page.locator('details').filter({ has: page.getByText('Other step follow-ups', { exact: true }) });
+  await wait(history.getByText('Other step follow-ups', { exact: true }));
+  assert.equal(await page.getByText('Step one follow-up answer.', { exact: true }).isVisible(), false, 'previous step follow-up is hidden');
+  await history.getByText('Other step follow-ups', { exact: true }).click();
+  await history.getByText('Follow-ups for step 1', { exact: true }).click();
+  await wait(history.getByText('Step one follow-up answer.', { exact: true }));
+  await history.getByRole('button', { name: 'Return to step 1', exact: true }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.includes('Step 1 of 2')), true, 'history return focuses step 1 guidance');
+  await role('button', 'Next presented step').click();
+  await wait(page.getByText('Choose an option.', { exact: true }));
+  assert.equal(await page.getByText('The user marked the previous step Done. Assess whether the visible result of that step is on track for the task. Do not mark further steps complete or add work to a completed task.', { exact: true }).count(), 0, 'synthetic post-Done prompt is not displayed');
   const checkpoint = await page.evaluate(() => JSON.parse(localStorage.getItem('plan6-smoke')).projects[0]);
-  assert.equal(checkpoint.screenChecks.at(-1).id, 'capture-2');
-  assert.equal(checkpoint.prompts.at(-1).screenCheckCaptureId, 'capture-2', 'successful retry analyzes saved checkpoint');
+  assert.equal(checkpoint.screenChecks.at(-1).id, 'capture-3');
+  assert.equal(checkpoint.prompts.at(-1).screenCheckCaptureId, 'capture-3', 'successful retry analyzes saved checkpoint');
   assert.equal(checkpoint.pendingPostDoneCheck, false);
   await page.getByRole('button', { name: /Settings/ }).click();
   await page.getByLabel('Automatic capture', { exact: true }).uncheck();
@@ -129,11 +179,21 @@ try {
   await role('button', 'Review permission').click();
   await role('button', 'Continue without capture').click();
   await wait(page.getByText('Here is another tip.', { exact: true }));
-  assert.equal(await page.evaluate(() => window.__captures), 2, 'declining does not capture');
+  assert.equal(await page.evaluate(() => window.__captures), 3, 'declining does not capture');
   await send('Revise this');
   try { await wait(page.getByText('Try the revised step.', { exact: true })); }
   catch (error) { console.error('Page at revision failure:', await page.locator('body').innerText()); throw error; }
   assert.equal(await page.getByText('Superseded guidance', { exact: true }).count(), 1);
+  await page.getByRole('button', { name: /Settings/ }).click();
+  await page.getByLabel('Automatic capture', { exact: true }).check();
+  await role('button', 'Back').click();
+  for (const prompt of ['Malformed preflight', 'Preflight service failure']) {
+    const before = await page.getByText('Here is another tip.', { exact: true }).count();
+    await send(prompt);
+    await page.waitForFunction(({ text, count }) => [...document.querySelectorAll('*')].filter(node => node.textContent === text && node.children.length === 0).length > count, { text: 'Here is another tip.', count: before });
+    assert.equal(await page.evaluate(() => window.__captures), 3, `${prompt} must not capture`);
+    assert.ok(await page.evaluate(value => window.__decisions.some(x => x.prompt === value), prompt));
+  }
   await page.getByRole('button', { name: /New Project/ }).click();
   await composer.fill('Existing blank draft');
   await page.getByRole('button', { name: /Projects/ }).click();
