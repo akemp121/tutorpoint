@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { CaptureAttachment } from "./capture";
 import type { TutoringDirective } from "./tutoring";
 import { parseTutoring, readableTutoringPartial, tutoringInstructions } from "./tutoringProtocol";
-import type { ExtendedTutoringDirective, TutoringCallout } from "./tutoringProtocol";
+import type { ExtendedTutoringDirective, TutoringCallout, TutoringDiagram } from "./tutoringProtocol";
 
 export interface AiOptions {
   model: string;
@@ -12,7 +12,7 @@ export interface AiOptions {
 }
 export type ContextItem = Record<string, unknown>;
 export interface Citation { url: string; title: string; startIndex?: number; endIndex?: number }
-export interface Answer { text: string; citations: Citation[]; context: ContextItem[]; inputTokens?: number; tutoring?: ExtendedTutoringDirective; callout?: TutoringCallout }
+export interface Answer { text: string; citations: Citation[]; context: ContextItem[]; inputTokens?: number; tutoring?: ExtendedTutoringDirective; callout?: TutoringCallout; diagram?: TutoringDiagram }
 
 type Json = Record<string, any>;
 interface TransportEvent { requestId: string; type: "event" | "done" | "error" | "cancelled"; data: Json | null }
@@ -354,6 +354,8 @@ async function streamAnswerInternal(options: AiOptions, history: ContextItem[], 
         // turn and verifies freshness and native geometry before placement.
         const supplied = Array.isArray(user.content) && user.content.some((part: ContextItem) => part?.type === "input_image" && part.captureId === parsed.callout?.captureId);
         answer.callout = supplied ? parsed.callout : undefined;
+        const diagramSupplied = Array.isArray(user.content) && user.content.some((part: ContextItem) => part?.type === "input_image" && part.captureId === parsed.diagram?.captureId);
+        answer.diagram = diagramSupplied ? parsed.diagram : undefined;
       };
       try { parse(); }
       catch {

@@ -31,3 +31,20 @@ test('screen-grounded replies and safe revisions validate callouts separately', 
     assert.equal(readableTutoringPartial('TUTORING_DIRECTIVE {"kind":"revise"'), '');
   } finally { await server.close(); }
 });
+
+test('diagrams are bounded and sanitized without losing guidance text', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false } });
+  try {
+    const { parseTutoring } = await server.ssrLoadModule('/src/tutoringProtocol.ts');
+    const part = { label: '  Menu\n item  ', confidence: .9, rect: { x: 0, y: 0, width: .1, height: .2 } };
+    const parse = diagram => parseTutoring(`TUTORING_DIRECTIVE ${JSON.stringify({ kind: 'answer', text: 'Keep this text.', diagram })}`);
+    const result = parse({ captureId: 'fresh', parts: [part, { ...part, label: 'a'.repeat(100) }] });
+    assert.equal(result.text, 'Keep this text.');
+    assert.equal(result.diagram.parts[0].label, 'Menu item');
+    assert.equal(result.diagram.parts[1].label.length, 80);
+    assert.deepEqual(result.diagram.parts.map(p => p.key), ['part-1', 'part-2']);
+    for (const parts of [[], Array(9).fill(part), [{ ...part, confidence: 2 }], [{ ...part, label: '\u0000' }]]) {
+      assert.deepEqual(parse({ captureId: 'fresh', parts }), { text: 'Keep this text.' });
+    }
+  } finally { await server.close(); }
+});

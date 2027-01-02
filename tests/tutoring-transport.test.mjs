@@ -100,5 +100,16 @@ test('tutoring transport repairs malformed guidance once, preserves sources, and
     assert.equal(starts.length, 10, 'unsafe revision triggers repair');
     complete(9, 'Please clarify the current step.');
     assert.equal((await validated).text, 'Please clarify the current step.');
+
+    for (const captureId of ['current', 'old']) {
+      const reply = streamTutoringAnswer(options, [], screenUser, new Map([['current', 'data:image/png;base64,AA']]), undefined,
+        { signal: new AbortController().signal }, 'active');
+      await tick();
+      const diagram = { captureId, parts: [{ label: 'Menu', confidence: .9, rect: callout.rect }] };
+      complete(starts.length - 1, `TUTORING_DIRECTIVE ${JSON.stringify({ kind: 'answer', text: 'Visible.', diagram })}`);
+      const result = await reply;
+      assert.equal(result.text, 'Visible.');
+      assert.equal(result.diagram?.captureId, captureId === 'current' ? 'current' : undefined);
+    }
   } finally { await server.close(); delete globalThis.window; }
 });
