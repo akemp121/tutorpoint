@@ -475,9 +475,14 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   }
   async function takeScreen(projectId: string | null, signal: AbortSignal) {
     signal.throwIfAborted();
-    const capture = await invoke<CaptureAttachment | null>("automatic_capture", { projectId, disabledMonitorIds: captureSettingsRef.current.disabledMonitorIds });
+    const capture = await invoke<(CaptureAttachment & { flashWarning?: string }) | null>("automatic_capture", { projectId, disabledMonitorIds: captureSettingsRef.current.disabledMonitorIds });
     signal.throwIfAborted();
-    return capture;
+    if (!capture) return null;
+    const { flashWarning, ...attachment } = capture;
+    if (flashWarning && stateRef.current?.activeProjectId === projectId) {
+      setError("The screen was captured, but the capture flash could not be shown or cleared as expected.");
+    }
+    return attachment;
   }
   async function runScreenCheck(id: string, postDone: boolean, retry?: CaptureAttachment) {
     if (runs.current.has(id) || flush.isClosing()) return;

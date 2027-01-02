@@ -28,12 +28,21 @@ async fn select_capture_region(
     })
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AutomaticCapture {
+    #[serde(flatten)]
+    metadata: projects::CaptureMetadata,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flash_warning: Option<String>,
+}
+
 #[tauri::command]
 async fn automatic_capture(
     app: tauri::AppHandle,
     project_id: Option<String>,
     disabled_monitor_ids: Vec<String>,
-) -> Result<Option<projects::CaptureMetadata>, String> {
+) -> Result<Option<AutomaticCapture>, String> {
     let Some(image) = screen_capture::automatic_capture(app.clone(), disabled_monitor_ids).await?
     else {
         return Ok(None);
@@ -47,8 +56,12 @@ async fn automatic_capture(
         image.region.clone(),
     )
     .map(|metadata| {
+        let flash_warning = image.flash_warning.clone();
         screen_capture::remember_capture(&metadata.id, image);
-        Some(metadata)
+        Some(AutomaticCapture {
+            metadata,
+            flash_warning,
+        })
     })
 }
 

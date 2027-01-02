@@ -317,31 +317,73 @@ pub(super) fn select(bounds: DesktopRect) -> Result<Option<DesktopRect>, String>
     }
 }
 
-pub(super) fn flash(monitors: &[DesktopRect]) -> Result<(), String> {
-    unsafe {
-        let mut windows = Vec::new();
-        let result = (|| {
+pub(super) struct Flash {
+    windows: Vec<HWND>,
+}
+
+impl Flash {
+    // Construct and paint while hidden, before the capture boundary.
+    pub(super) fn prepare(monitors: &[DesktopRect]) -> Result<Self, String> {
+        let mut flash = Self {
+            windows: Vec::new(),
+        };
+        unsafe {
             for &rect in monitors {
                 let hwnd = create_overlay(rect, null_mut(), true)?;
-                windows.push(hwnd);
+                flash.windows.push(hwnd);
                 paint(hwnd, rect, None, true)?;
+            }
+        }
+        Ok(flash)
+    }
+
+    pub(super) fn show(&self) -> Result<(), String> {
+        unsafe {
+            for &hwnd in &self.windows {
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            }
-            if !windows.is_empty() {
-                if DwmFlush() < 0 {
-                    return Err("Could not synchronize capture flash".into());
+                if IsWindowVisible(hwnd) == 0 {
+                    return Err("Could not show capture flash".into());
                 }
-                std::thread::sleep(Duration::from_millis(180));
             }
+            if DwmFlush() < 0 {
+                return Err("Could not synchronize capture flash".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self) -> Result<(), String> {
+        std::thread::sleep(Duration::from_millis(180));
+        self.destroy()
+    }
+
+    fn destroy(&mut self) -> Result<(), String> {
+        let mut failed = false;
+        unsafe {
+            for hwnd in self.windows.drain(..) {
+                if DestroyWindow(hwnd) == 0 {
+                    failed = true;
+                }
+            }
+            if DwmFlush() < 0 {
+                failed = true;
+            }
+        }
+        if failed {
+            Err("Could not remove capture flash".into())
+        } else {
             Ok(())
-        })();
-        for hwnd in windows {
-            DestroyWindow(hwnd);
         }
-        if DwmFlush() < 0 && result.is_ok() {
-            return Err("Could not synchronize capture flash removal".into());
+    }
+}
+
+impl Drop for Flash {
+    fn drop(&mut self) {
+        if !self.windows.is_empty() {
+            if let Err(error) = self.destroy() {
+                eprintln!("Capture flash cleanup failed: {error}");
+            }
         }
-        result
     }
 }
 

@@ -21,6 +21,7 @@ pub struct CapturedScreen {
     pub width: u32,
     pub height: u32,
     pub region: Option<CaptureRegion>,
+    pub flash_warning: Option<String>,
     #[cfg(windows)]
     provenance: Option<provenance::Snapshot>,
 }
@@ -321,6 +322,15 @@ mod native {
         }
     }
 
+    // Signal only after all enabled monitors have been read; cue failure is nonfatal.
+    fn readback_then_signal<T>(
+        readback: impl FnOnce() -> Result<T, String>,
+        signal: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(T, Option<String>), String> {
+        let pixels = readback()?;
+        Ok((pixels, signal().err()))
+    }
+
     fn capture(
         bounds: DesktopRect,
         enabled: &[DesktopRect],
@@ -432,6 +442,7 @@ mod native {
             width,
             height,
             region,
+            flash_warning: None,
             provenance: None,
         })
     }
@@ -533,6 +544,18 @@ mod native {
             if !topology_unchanged()? {
                 return Ok(None);
             }
+            let mut flash_warning = None;
+            let mut flash = if automatic {
+                match selector::Flash::prepare(&enabled) {
+                    Ok(flash) => Some(flash),
+                    Err(error) => {
+                        flash_warning = Some(format!("Capture flash unavailable: {error}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             // Suppress only during readback, leaving the picker and window identity intact.
             let app2 = app.clone();
             let hidden = on_main(&app, move || -> Result<Vec<SuppressedWindow>, String> {
@@ -596,27 +619,88 @@ mod native {
                         return Err("Could not synchronize hidden desktop before capture".into());
                     }
                     let before = provenance::windows();
-                    let pixels = capture(desktop, &enabled)?;
+                    let started = std::time::Instant::now();
+                    let mut readback_done = None;
+                    let (pixels, signal_error) = readback_then_signal(
+                        || {
+                            let pixels = capture(desktop, &enabled)?;
+                            readback_done = Some(started.elapsed());
+                            Ok(pixels)
+                        },
+                        || match flash.as_ref() {
+                            Some(overlay) => overlay.show(),
+                            None => Ok(()),
+                        },
+                    )?;
+                    if let Some(error) = signal_error {
+                        flash_warning = Some(format!("Capture flash unavailable: {error}"));
+                        flash = None;
+                    }
+                    if automatic {
+                        let readback_done = readback_done.unwrap_or_default();
+                        let timestamp = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default();
+                        eprintln!("Automatic capture timing: observed_unix_ms={}, readback={}ms, flash synchronization={}ms after readback (not physical scanout)", timestamp.as_millis(), readback_done.as_millis(), started.elapsed().saturating_sub(readback_done).as_millis());
+                    }
                     let windows =
                         before.filter(|windows| provenance::windows().as_ref() == Some(windows));
                     Ok((pixels, windows))
                 },
                 || on_main(&app, move || restore_windows(&hidden))?,
             )?;
+            if let Some(overlay) = flash {
+                if let Err(error) = overlay.finish() {
+                    flash_warning = Some(format!("Capture flash cleanup failed: {error}"));
+                }
+            }
+            if let Some(ref warning) = flash_warning {
+                eprintln!("{warning}");
+            }
             drop(foreground);
             let mut image = encode(pixels, width, height, region)?;
+            image.flash_warning = flash_warning;
             image.provenance = windows.map(|windows| {
                 provenance::Snapshot::new(desktop, enabled.clone(), displays.clone(), windows)
             });
             if !topology_unchanged()? {
                 return Ok(None);
             }
-            if automatic {
-                let _ = selector::flash(&enabled);
-            }
             Ok(Some(image))
         })();
         result
+    }
+    #[cfg(test)]
+    mod sequencing_tests {
+        use super::readback_then_signal;
+        use std::cell::RefCell;
+
+        #[test]
+        fn signal_follows_complete_readback_and_failure_is_nonfatal() {
+            let events = RefCell::new(Vec::new());
+            let result = readback_then_signal(
+                || {
+                    events.borrow_mut().extend(["monitor 1", "monitor 2"]);
+                    Ok(42)
+                },
+                || {
+                    events.borrow_mut().push("flash");
+                    Err("show failed".into())
+                },
+            )
+            .unwrap();
+            assert_eq!(result, (42, Some("show failed".into())));
+            assert_eq!(*events.borrow(), ["monitor 1", "monitor 2", "flash"]);
+        }
+
+        #[test]
+        fn failed_readback_never_shows_flash() {
+            let result = readback_then_signal::<()>(
+                || Err("readback failed".into()),
+                || panic!("flash must not be shown"),
+            );
+            assert_eq!(result, Err("readback failed".into()));
+        }
     }
     pub(super) fn current_layout() -> Option<Vec<DisplayGeometry>> {
         let _dpi = DpiGuard::new().ok()?;
