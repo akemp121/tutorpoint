@@ -801,6 +801,67 @@ pub async fn show_visual_callout(capture_id: String, rect: CalloutRect) -> bool 
     }
 }
 
+#[derive(Deserialize)]
+pub struct DiagramPart {
+    key: String,
+    label: String,
+    confidence: f64,
+    rect: CalloutRect,
+}
+
+#[tauri::command]
+pub async fn show_visual_diagram(
+    app: tauri::AppHandle,
+    generation: u32,
+    capture_id: String,
+    parts: Vec<DiagramPart>,
+) -> bool {
+    #[cfg(windows)]
+    {
+        use tauri::Emitter;
+        #[derive(Clone, Serialize)]
+        struct Closed {
+            generation: u32,
+            key: String,
+        }
+        #[derive(Clone, Serialize)]
+        struct Dismissed {
+            generation: u32,
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            let closed_app = app.clone();
+            provenance::show_diagram(
+                &capture_id,
+                generation,
+                parts,
+                move |key| {
+                    let _ = closed_app.emit("visual-callout-closed", Closed { generation, key });
+                },
+                move || {
+                    let _ = app.emit("visual-diagram-dismissed", Dismissed { generation });
+                },
+            )
+        })
+        .await
+        .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, generation, capture_id, parts);
+        false
+    }
+}
+
+#[tauri::command]
+pub fn close_visual_callout_item(generation: u32, key: String) {
+    #[cfg(windows)]
+    {
+        callout::close_item(generation, &key);
+    }
+    #[cfg(not(windows))]
+    let _ = (generation, key);
+}
+
 #[tauri::command]
 pub fn dismiss_visual_callout() {
     #[cfg(windows)]

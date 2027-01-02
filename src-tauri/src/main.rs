@@ -81,6 +81,8 @@ fn main() {
             projects::copy_capture_to_blank,
             screen_capture::list_capture_monitors,
             screen_capture::show_visual_callout,
+            screen_capture::show_visual_diagram,
+            screen_capture::close_visual_callout_item,
             screen_capture::dismiss_visual_callout,
             select_capture_region,
             automatic_capture,

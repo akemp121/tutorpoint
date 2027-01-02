@@ -1,5 +1,5 @@
 //! Transient, capture-ID-bound provenance. Historical PNGs are never sufficient to place an overlay.
-use super::{callout, native, CalloutRect, DesktopRect, DisplayGeometry};
+use super::{callout, native, CalloutRect, DesktopRect, DiagramPart, DisplayGeometry};
 use std::{
     collections::VecDeque,
     mem::size_of,
@@ -222,6 +222,137 @@ pub(super) fn show(id: &str, rect: CalloutRect) -> bool {
     .is_ok()
 }
 
+fn map_parts(
+    snapshot: &Snapshot,
+    parts: Vec<DiagramPart>,
+) -> Option<(Vec<callout::RenderPart>, Vec<WindowSnapshot>)> {
+    if parts.is_empty() || parts.len() > 8 {
+        return None;
+    }
+    let mut mapped = Vec::new();
+    let mut expected = Vec::new();
+    for (index, part) in parts.into_iter().enumerate() {
+        if part.key.is_empty()
+            || part.key.len() > 128
+            || part.key.chars().any(char::is_control)
+            || mapped
+                .iter()
+                .any(|p: &callout::RenderPart| p.key == part.key)
+            || part.label.trim() != part.label
+            || part.label.is_empty()
+            || part.label.encode_utf16().count() > 80
+            || part.label.chars().any(char::is_control)
+            || !part.confidence.is_finite()
+            || !(0.85..=1.0).contains(&part.confidence)
+        {
+            return None;
+        }
+        let rect = project(part.rect, snapshot.bounds, &snapshot.enabled)?;
+        let window = target(&snapshot.windows, rect)?.clone();
+        let monitor = *snapshot
+            .enabled
+            .iter()
+            .find(|monitor| contains(**monitor, rect))?;
+        // Bound physical badge dimensions and use checked arithmetic on negative-origin desktops.
+        let height = ((28u64 * u64::from(window.dpi) + 95) / 96).clamp(28, 168) as i32;
+        let width = ((part.label.encode_utf16().count() as i64 * 8 + 40) * i64::from(height) / 28)
+            .clamp(i64::from(height) * 2, i64::from(height) * 12) as i32;
+        if i64::from(monitor.right) - i64::from(monitor.left) < i64::from(width) {
+            return None;
+        }
+        let left = i64::from(rect.left).clamp(
+            i64::from(monitor.left),
+            i64::from(monitor.right) - i64::from(width),
+        );
+        let left = left as i32;
+        let above = rect.top.checked_sub(height).map(|top| DesktopRect {
+            left,
+            top,
+            right: left + width,
+            bottom: rect.top,
+        });
+        let below = rect.bottom.checked_add(height).map(|bottom| DesktopRect {
+            left,
+            top: rect.bottom,
+            right: left + width,
+            bottom,
+        });
+        let badge = [above, below].into_iter().flatten().find(|badge| {
+            contains(monitor, *badge)
+                && target(&snapshot.windows, *badge) == Some(&window)
+                && !badge.intersects(rect)
+                && mapped.iter().all(|p| {
+                    !badge.intersects(p.target)
+                        && !badge.intersects(p.badge)
+                        && !rect.intersects(p.target)
+                        && !rect.intersects(p.badge)
+                })
+        })?;
+        mapped.push(callout::RenderPart {
+            key: part.key,
+            ordinal: index + 1,
+            label: part.label,
+            target: rect,
+            badge,
+        });
+        expected.push(window);
+    }
+    Some((mapped, expected))
+}
+
+pub(super) fn show_diagram(
+    id: &str,
+    generation: u32,
+    parts: Vec<DiagramPart>,
+    on_closed: impl Fn(String) + Send + 'static,
+    on_dismissed: impl Fn() + Send + 'static,
+) -> bool {
+    let snapshot = RECENT.lock().ok().and_then(|items| {
+        items
+            .iter()
+            .find(|(known, _)| id == known)
+            .map(|(_, snapshot)| snapshot.clone())
+    });
+    let Some(snapshot) = snapshot.filter(|entry| entry.at.elapsed() <= Duration::from_secs(90))
+    else {
+        return false;
+    };
+    let Some((mapped, expected)) = map_parts(&snapshot, parts) else {
+        return false;
+    };
+    let geometry: Vec<_> = mapped.iter().map(|p| (p.target, p.badge)).collect();
+    callout::show_set(
+        generation,
+        mapped,
+        move || {
+            let Some(layout) = native::current_layout() else {
+                return false;
+            };
+            if layout.len() != snapshot.displays.len()
+                || !snapshot
+                    .displays
+                    .iter()
+                    .all(|display| layout.contains(display))
+            {
+                return false;
+            }
+            let Some(current) = windows() else {
+                return false;
+            };
+            geometry
+                .iter()
+                .zip(&expected)
+                .all(|((rect, badge), window)| {
+                    target(&current, *rect) == Some(window)
+                        && target(&current, *badge) == Some(window)
+                })
+        },
+        on_closed,
+        on_dismissed,
+    )
+    .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +413,54 @@ mod tests {
         )
         .is_none());
     }
+    #[test]
+    fn diagram_maps_negative_origin_and_rejects_collisions_and_bad_input() {
+        let desktop = bounds(-1000, -500, 0, 500);
+        let window = WindowSnapshot {
+            handle: 1,
+            process: 2,
+            thread: 3,
+            rect: desktop,
+            dpi: 144,
+            shell: false,
+        };
+        let snapshot = Snapshot::new(desktop, vec![desktop], vec![], vec![window]);
+        let part = |key: &str, x: f64| DiagramPart {
+            key: key.into(),
+            label: "Control".into(),
+            confidence: 0.95,
+            rect: CalloutRect {
+                x,
+                y: 0.4,
+                width: 0.1,
+                height: 0.1,
+            },
+        };
+        let (mapped, _) = map_parts(&snapshot, vec![part("a", 0.2), part("b", 0.6)]).unwrap();
+        assert_eq!(mapped[0].target, bounds(-800, -100, -700, 0));
+        assert_eq!(mapped[0].ordinal, 1);
+        assert_eq!(mapped[1].ordinal, 2);
+        assert_eq!(mapped[0].badge.bottom, mapped[0].target.top);
+        assert_eq!(mapped[0].badge.bottom - mapped[0].badge.top, 42);
+        assert!(map_parts(&snapshot, vec![part("a", 0.2), part("a", 0.6)]).is_none());
+        assert!(map_parts(&snapshot, vec![part("a", 0.2), part("b", 0.2)]).is_none());
+        assert!(map_parts(&snapshot, vec![]).is_none());
+        assert!(map_parts(
+            &snapshot,
+            (0..9).map(|n| part(&n.to_string(), 0.2)).collect()
+        )
+        .is_none());
+        let mut bad = part("a", 0.2);
+        bad.rect.width = 2.0;
+        assert!(map_parts(&snapshot, vec![bad]).is_none());
+        let mut bad = part("a", 0.2);
+        bad.confidence = f64::NAN;
+        assert!(map_parts(&snapshot, vec![bad]).is_none());
+        let mut bad = part("a", 0.2);
+        bad.label = "bad\nlabel".into();
+        assert!(map_parts(&snapshot, vec![bad]).is_none());
+    }
+
     #[test]
     fn only_selects_window_that_fully_contains_the_rect_without_front_overlap() {
         let expected = WindowSnapshot {

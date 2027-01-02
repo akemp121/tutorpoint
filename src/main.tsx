@@ -9,11 +9,12 @@ import { CaptureImage } from "./CaptureImages";
 import { loadCaptureSettings, saveCaptureSettings, type CaptureAttachment, type CaptureMonitor, type CaptureSettings } from "./capture";
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { createProjectStore, latestScreenCapture, recordScreenCheck, recoverInterrupted, type Project, type ProjectPrompt, type ProjectState } from "./projectStore";
 import { FreshProjectSuggestion, type FreshProjectDecision } from "./FreshProjectSuggestion";
 import { copyFreshProjectAttachments, hasBlankDraft, openFreshProject } from "./freshProject";
 import { createCalloutController } from "./visualCallouts";
-import type { TutoringCallout } from "./tutoringProtocol";
+import type { TutoringDiagram } from "./tutoringProtocol";
 import { AlwaysOnTopToggle, ScreenCheckButton } from "./WindowControls";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { DismissibleError } from "./DismissibleError";
@@ -77,6 +78,8 @@ type FreshChoice = { reason: string; blankAtChoice: ProjectState; resolve: (valu
 const calloutController = createCalloutController({
   show: ({ captureId, rect }) => invoke<boolean>("show_visual_callout", { captureId, rect }),
   dismiss: () => invoke<void>("dismiss_visual_callout"),
+  showSet: ({ captureId, parts }, generation) => invoke<boolean>("show_visual_diagram", { generation, captureId, parts }),
+  closeItem: (generation, key) => invoke<void>("close_visual_callout_item", { generation, key }),
 });
 const noPrompts: ProjectPrompt[] = [];
 const stoppedMessage = "Response stopped.";
@@ -128,8 +131,28 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const [captureChoices, setCaptureChoices] = useState<Record<string, { dismissed: boolean; resolve: (choice: "allow" | "decline" | "cancel") => void }>>({});
   const [postDoneRetries, setPostDoneRetries] = useState<Record<string, CaptureAttachment>>({});
   const [freshChoices, setFreshChoices] = useState<Record<string, FreshChoice>>({});
-  const [calloutCandidate, setCalloutCandidate] = useState<{ id: string; capture: CaptureAttachment; callout: TutoringCallout; guidance: Project["tutoring"] } | null>(null);
-  const [calloutVisible, setCalloutVisible] = useState(false);
+  const [calloutCandidate, setCalloutCandidate] = useState<{ id: string; capture: CaptureAttachment; diagram: TutoringDiagram; guidance: Project["tutoring"] } | null>(null);
+  const [visibleDiagram, setVisibleDiagram] = useState<{ generation: number; keys: ReadonlySet<string> } | null>(null);
+  const [calloutEventsReady, setCalloutEventsReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const subscriptions = [
+      listen<{ generation: number; key: string }>("visual-callout-closed", ({ payload }) => {
+        if (!live || !calloutController.itemClosed(payload.generation, payload.key)) return;
+        const keys = calloutController.getActiveKeys(payload.generation);
+        setVisibleDiagram(previous => previous?.generation === payload.generation ? (keys.size ? { ...previous, keys } : null) : previous);
+      }),
+      listen<{ generation: number }>("visual-diagram-dismissed", ({ payload }) => {
+        if (!live || !calloutController.diagramDismissed(payload.generation)) return;
+        setVisibleDiagram(previous => previous?.generation === payload.generation ? null : previous);
+      }),
+    ];
+    void Promise.allSettled(subscriptions).then(results => { if (live && results.every(result => result.status === "fulfilled")) setCalloutEventsReady(true); });
+    return () => {
+      live = false;
+      for (const subscription of subscriptions) void subscription.then(unlisten => unlisten(), () => {});
+    };
+  }, []);
   const [dismissedErrors, setDismissedErrors] = useState<ReadonlySet<string>>(new Set());
   function dismissError(key: string) { setDismissedErrors(previous => new Set(previous).add(key)); }
   const [aiOptions, setAiOptions] = useState(loadAiOptions);
@@ -287,16 +310,21 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const viewedIndex = plan ? (hidingNextStep ? Math.min(plan.viewed, Math.max(0, plan.completed - 1)) : plan.viewed) : 0;
   useEffect(() => {
     let live = true;
-    setCalloutVisible(false);
-    if (!calloutCandidate) return;
+    setVisibleDiagram(null);
+    if (!calloutCandidate || !calloutEventsReady) return;
     if (!settings.visualCallouts || view !== "prompt" || viewer || scope !== calloutCandidate.id || tutoring !== calloutCandidate.guidance || active?.latestScreenCaptureId !== calloutCandidate.capture.id) {
       setCalloutCandidate(null);
       return;
     }
     if (composerLocked) return;
-    void calloutController.place(calloutCandidate.callout, calloutCandidate.capture, () => live).then(shown => { if (live) setCalloutVisible(shown); });
+    const placement = calloutController.placeSet(calloutCandidate.diagram, calloutCandidate.capture, () => live);
+    const generation = calloutController.getGeneration();
+    void placement.then(shown => {
+      const keys = calloutController.getActiveKeys(generation);
+      if (live && shown && keys.size) setVisibleDiagram({ generation, keys });
+    });
     return () => { live = false; void calloutController.dismiss(); };
-  }, [calloutCandidate, settings, view, viewer, scope, tutoring, composerLocked, active?.latestScreenCaptureId]);
+  }, [calloutCandidate, calloutEventsReady, settings, view, viewer, scope, tutoring, composerLocked, active?.latestScreenCaptureId]);
   function viewStep(index: number) {
     if (!scope || !plan) return;
     update(previous => replaceProject(previous, scope, project => {
@@ -760,9 +788,11 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         }
         publish(next);
         const project = next.projects.find(item => item.id === id);
-        const fresh = answer.callout && prompt.attachments?.find(item => item.id === answer.callout?.captureId);
-        if (answer.callout && fresh && project?.latestScreenCaptureId === fresh.id && next.activeProjectId === id && captureSettingsRef.current.visualCallouts) {
-          setCalloutCandidate({ id, capture: fresh, callout: answer.callout, guidance: project.tutoring });
+        const single = answer.callout;
+        const diagram = answer.diagram ?? (single && { captureId: single.captureId, parts: [{ key: "part-1", label: single.label, confidence: single.confidence, rect: single.rect }] });
+        const fresh = diagram && prompt.attachments?.find(item => item.id === diagram.captureId);
+        if (diagram && fresh && project?.latestScreenCaptureId === fresh.id && next.activeProjectId === id && captureSettingsRef.current.visualCallouts) {
+          setCalloutCandidate({ id, capture: fresh, diagram, guidance: project.tutoring });
         }
         if (titlePrompt !== undefined) void requestTitle(id, titlePrompt, loadAiOptions());
         return true;
@@ -868,7 +898,11 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
           {postDoneRetries[active.id] && <button type="button" onClick={() => void runScreenCheck(active.id, true, postDoneRetries[active.id])}>Retry screen analysis</button>}
           <button type="button" onClick={() => void continueAfterCheck(active.id)}>Continue without analysis</button>
         </section>}
-        {calloutVisible && <button type="button" className="dismiss-callout" onClick={() => { setCalloutCandidate(null); setCalloutVisible(false); }}>Dismiss visual callout</button>}
+        {visibleDiagram && calloutCandidate && <details className="diagram-controls">
+          <summary>Dismiss highlights</summary>
+          {calloutCandidate.diagram.parts.map((part, index) => visibleDiagram.keys.has(part.key) && <button key={part.key} type="button" className="dismiss-callout" onClick={() => void calloutController.closeItem(visibleDiagram.generation, part.key)}>Dismiss highlight {index + 1}: {part.label}</button>)}
+          {visibleDiagram.keys.size > 1 && <button type="button" className="dismiss-callout" onClick={() => { setCalloutCandidate(null); setVisibleDiagram(null); }}>Dismiss all highlights</button>}
+        </details>}
         <section className="prompt" aria-label="Task prompt">
           <textarea ref={textarea} rows={1} aria-label="Describe your task" placeholder={currentActivity ? "" : "Describe what you'd like to do..."} value={currentActivity ? "" : draft} disabled={!state || composerLocked} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
           <div className="draft-captures">{attachments.map((attachment, index) => <div className="draft-capture" key={attachment.id}><button aria-label={`View screenshot ${index + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} showBoundary={false} /><span>{index + 1}</span></button><button className="round-icon remove-capture" aria-label={`Remove screenshot ${index + 1}`} disabled={composerLocked} onClick={() => void removeAttachment(attachment.id)}><CloseIcon /></button></div>)}</div>
