@@ -331,10 +331,15 @@ mod native {
         Ok((pixels, signal().err()))
     }
 
+    type Pixels = (Vec<u8>, u32, u32);
+
     fn capture(
         bounds: DesktopRect,
         enabled: &[DesktopRect],
-    ) -> Result<(Vec<u8>, u32, u32), String> {
+        signal: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(Pixels, Option<String>), String> {
+        let mut signal = Some(signal);
+        let mut signal_error = None;
         let width = bounds
             .right
             .checked_sub(bounds.left)
@@ -364,7 +369,7 @@ mod native {
                 return Err("Unable to create capture DC".into());
             }
             let result: Result<(), String> = (|| {
-                for &r in enabled {
+                for (index, &r) in enabled.iter().enumerate() {
                     let w = r
                         .right
                         .checked_sub(r.left)
@@ -408,8 +413,27 @@ mod native {
                         0
                     };
                     DeleteObject(bitmap);
-                    if lines != h {
-                        return Err("Unable to capture screen pixels".into());
+                    let (_, error) = readback_then_signal(
+                        || {
+                            if lines == h {
+                                Ok(())
+                            } else {
+                                Err("Unable to capture screen pixels".into())
+                            }
+                        },
+                        || {
+                            // All desktop reads are now immutable. Do not delay the cue
+                            // for assembly of the final monitor's output pixels.
+                            if index + 1 == enabled.len() {
+                                if let Some(signal) = signal.take() {
+                                    return signal();
+                                }
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    if error.is_some() {
+                        signal_error = error;
                     }
                     copy_monitor_pixels(&mut pixels, width as usize, bounds, r, &monitor_pixels);
                 }
@@ -419,7 +443,7 @@ mod native {
             ReleaseDC(null_mut(), dc);
             result?;
         }
-        Ok((pixels, width, height))
+        Ok(((pixels, width, height), signal_error))
     }
     fn encode(
         pixels: Vec<u8>,
@@ -621,17 +645,16 @@ mod native {
                     let before = provenance::windows();
                     let started = std::time::Instant::now();
                     let mut readback_done = None;
-                    let (pixels, signal_error) = readback_then_signal(
-                        || {
-                            let pixels = capture(desktop, &enabled)?;
-                            readback_done = Some(started.elapsed());
-                            Ok(pixels)
-                        },
-                        || match flash.as_ref() {
+                    let mut signal_done = None;
+                    let (pixels, signal_error) = capture(desktop, &enabled, || {
+                        readback_done = Some(started.elapsed());
+                        let result = match flash.as_ref() {
                             Some(overlay) => overlay.show(),
                             None => Ok(()),
-                        },
-                    )?;
+                        };
+                        signal_done = Some(started.elapsed());
+                        result
+                    })?;
                     if let Some(error) = signal_error {
                         flash_warning = Some(format!("Capture flash unavailable: {error}"));
                         flash = None;
@@ -641,7 +664,7 @@ mod native {
                         let timestamp = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default();
-                        eprintln!("Automatic capture timing: observed_unix_ms={}, readback={}ms, flash synchronization={}ms after readback (not physical scanout)", timestamp.as_millis(), readback_done.as_millis(), started.elapsed().saturating_sub(readback_done).as_millis());
+                        eprintln!("Automatic capture timing: observed_unix_ms={}, readback={}ms, flash synchronization={}ms after readback (not physical scanout)", timestamp.as_millis(), readback_done.as_millis(), signal_done.unwrap_or(readback_done).saturating_sub(readback_done).as_millis());
                     }
                     let windows =
                         before.filter(|windows| provenance::windows().as_ref() == Some(windows));
