@@ -28,6 +28,8 @@ export interface ProjectPrompt {
   stepId?: string;
   /** Synthetic screen-check turns must not replace an unrelated draft on recovery. */
   screenCheck?: boolean;
+  screenCheckPhase?: "manual" | "post_done" | "user_request" | "agent";
+  screenCheckStepId?: string;
   /** Automatic/user-authorized capture belonging to this turn, including first-turn promotion. */
   screenCheckCaptureId?: string;
   /** Retained source of a request redirected before it was answered. */
@@ -88,6 +90,8 @@ function validPrompt(prompt: ProjectPrompt): boolean {
   if (!prompt || typeof prompt.text !== "string" || !validAttachments(prompt.attachments) ||
       (prompt.stepId !== undefined && (typeof prompt.stepId !== "string" || !prompt.stepId)) ||
       (prompt.screenCheck !== undefined && typeof prompt.screenCheck !== "boolean") ||
+      (prompt.screenCheckPhase !== undefined && !["manual", "post_done", "user_request", "agent"].includes(prompt.screenCheckPhase)) ||
+      (prompt.screenCheckStepId !== undefined && (typeof prompt.screenCheckStepId !== "string" || !prompt.screenCheckStepId)) ||
       (prompt.redirectedToFreshProject !== undefined && typeof prompt.redirectedToFreshProject !== "boolean") ||
       (prompt.screenCheckCaptureId !== undefined && !prompt.attachments?.some(item => item.id === prompt.screenCheckCaptureId)) ||
       typeof prompt.submittedAt !== "string" || !Number.isFinite(Date.parse(prompt.submittedAt))) return false;

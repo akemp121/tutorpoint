@@ -1,0 +1,4 @@
+.screen-check-entry { min-width: 0; margin: 0 4px 12px; padding: 8px; border: 1px solid var(--secondary); border-radius: 6px; }
+.screen-check-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.screen-check-thumbnail { max-width: 180px; margin-top: 8px; }
+.screen-check-thumbnail img { display: block; max-width: 100%; height: auto; }

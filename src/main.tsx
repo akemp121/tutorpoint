@@ -24,7 +24,8 @@ import { aiError, generateTitle, makeUserItem, materialize, prepareImages, reque
 import { decideScreen } from "./screenDecision";
 import { beginTurn, contextFor, recordTurnEvidence, replaceProject, setComposer, updateTurn } from "./aiProject";
 import { applyTutoring, archivedTutoringStepId, completeTutoringStep, emptyTutoring, navigateTutoring, resolveTutoringStep, reviseTutoring, tutoringContext, tutoringSteps } from "./tutoring";
-import { guidanceThreads } from "./guidanceThreads";
+import { guidanceThreads, selectedGuidanceStep } from "./guidanceThreads";
+import { ScreenCheckEntry } from "./ScreenCheckEntry";
 import { GuidanceThread, ReturnToStep } from "./GuidanceThread";
 import { HistoricalTutoringPlan, SupersededTutoringGuidance, TutoringGuidance } from "./TutoringGuidance";
 
@@ -74,8 +75,8 @@ function DecisionDialog({ label, onDismiss, children }: { label: string; onDismi
   }}>{children}</div></div>;
 }
 
-type Activity = { searching: boolean; stopping: boolean; preparing?: boolean; preview?: ProjectPrompt };
-type ScreenAnalysis = { id: string; capture: CaptureAttachment; control: AbortController; postDone: boolean };
+type Activity = { searching: boolean; stopping: boolean; preparing?: boolean; capturingScreen?: boolean; preview?: ProjectPrompt };
+type ScreenAnalysis = { id: string; capture: CaptureAttachment; control: AbortController; postDone: boolean; stepId?: string; reused?: boolean };
 type FreshChoice = { reason: string; blankAtChoice: ProjectState; resolve: (value: FreshProjectDecision) => void };
 const calloutController = createCalloutController({
   show: ({ captureId, rect }) => invoke<boolean>("show_visual_callout", { captureId, rect }),
@@ -556,7 +557,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     }
     return attachment;
   }
-  async function runScreenCheck(id: string, postDone: boolean, retry?: CaptureAttachment) {
+  async function runScreenCheck(id: string, postDone: boolean, retry?: CaptureAttachment, requestedStepId?: string) {
     if (runs.current.has(id) || flush.isClosing()) return;
     const control = new AbortController();
     runs.current.set(id, control);
@@ -569,6 +570,9 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       control.signal.throwIfAborted();
       const current = stateRef.current?.projects.find(project => project.id === id);
       if (!current?.tutoring) return;
+      const progress = current.tutoring;
+      const plan = progress.activePlan === null ? undefined : progress.plans[progress.activePlan];
+      const stepId = requestedStepId ?? selectedGuidanceStep(progress, postDone ? (plan?.completed ?? 0) - 1 : plan?.viewed ?? -1)?.id;
       if (postDone && !retry) {
         const decision = await decideScreen({ phase: "post_done", prompt: "The user marked the current step done.", context: screenDecisionContext(current), hasScreenshot: !!latestScreenCapture(current), suppressFreshProject: true }, aiOptions, { signal: control.signal }, requestOpenAi);
         control.signal.throwIfAborted();
@@ -582,13 +586,14 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         }
       }
       if (!savedCapture) {
+        markActivity(id, { capturingScreen: true });
         const capture = await takeScreen(id, control.signal);
         if (!capture) throw new Error("A screen check could not capture an enabled monitor.");
         if (!await persistScreenCheck(id, capture, control.signal)) throw new Error("The screen check could not be saved.");
         savedCapture = capture;
       }
       control.signal.throwIfAborted();
-      const success = await send({ id, capture: savedCapture, control, postDone });
+      const success = await send({ id, capture: savedCapture, control, postDone, stepId, reused: !!retry });
       if (!success && postDone && !control.signal.aborted) holdForRetry = true;
     } catch (error) {
       if (!control.signal.aborted) {
@@ -668,15 +673,22 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       setError("");
       setCalloutCandidate(null);
     }
-    const checkPrompt = check?.postDone ? "The user marked the previous step Done. Assess what is visible in the saved checkpoint and adapt the remaining guidance only if needed. Do not mark any further steps complete or add work to a completed task." : "Please check my screen and help me understand what is visible in relation to my current guidance.";
+    const checkPrompt = check?.postDone
+      ? "The user marked the previous step Done. Assess whether the visible result of that step is on track for the task. Do not mark further steps complete or add work to a completed task."
+      : "Please check my screen against the current task and relevant guidance. Assess whether the visible work is on track so far.";
     const stepId = !check ? origin?.draftStepId ?? selectedStep?.id : undefined;
     let prompt: ProjectPrompt = { text: check ? checkPrompt : draft, attachments: check ? [check.capture] : attachments, ...(stepId ? { stepId } : {}),
-      ...(check ? { screenCheck: true, screenCheckCaptureId: check.capture.id } : pending?.prompt.screenCheckCaptureId ? { screenCheckCaptureId: pending.prompt.screenCheckCaptureId } : {}), submittedAt: new Date().toISOString() };
+      ...(check ? { screenCheck: true, screenCheckCaptureId: check.capture.id, screenCheckPhase: check.postDone ? "post_done" : "manual", screenCheckStepId: check.stepId } : {}), submittedAt: new Date().toISOString() };
+    const lastPrompt = origin?.prompts[origin.prompts.length - 1];
+    const interrupted = lastPrompt?.response?.status === "interrupted" && lastPrompt.text === prompt.text ? lastPrompt : undefined;
+    const retryPrompt = !check ? interrupted ?? pending?.prompt : undefined;
+    const retryCapture = retryPrompt?.screenCheckCaptureId && prompt.attachments?.find(item => item.id === retryPrompt.screenCheckCaptureId);
+    if (retryCapture) prompt = { ...prompt, screenCheckCaptureId: retryCapture.id, screenCheckPhase: retryPrompt?.screenCheckPhase, screenCheckStepId: retryPrompt?.screenCheckStepId };
     let captureNotice = "";
-    let onlyChecking = !!check;
+    let onlyChecking = !!check || (!!retryCapture && retryPrompt?.screenCheckPhase === "user_request");
     const options = aiOptions;
     const tutoringMode = !origin || !!origin.tutoring;
-    markActivity(id, { preview: prompt });
+    markActivity(id, { preview: prompt, capturingScreen: false });
     let submitted = false;
     let text = "";
     let saved = "";
@@ -698,7 +710,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       const configured = await invoke<boolean>("ai_key_status");
       control.signal.throwIfAborted();
       if (!configured) throw new Error(missingKeyMessage);
-      if (tutoringMode && !check) {
+      if (tutoringMode && !check && !retryCapture) {
         markActivity(id, { preparing: true });
         const shiftKey = prompt.text.trim().toLowerCase().replace(/\s+/g, " ").slice(0, 1000);
         const declined = origin?.declinedProjectShifts ?? [];
@@ -725,7 +737,8 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
           captureNotice = "\n\nNo screen capture was authorized. If the user meant to request a fresh screen check, first ask them to confirm what they want checked; do not assume a fresh image exists.";
         }
         if (decision.kind === "agent_capture" || decision.kind === "user_capture") {
-          onlyChecking = decision.kind === "user_capture";
+          const screenCheckPhase = decision.kind === "user_capture" ? "user_request" : "agent";
+          onlyChecking = screenCheckPhase === "user_request";
           const permission = decision.kind === "user_capture" || captureSettingsRef.current.automaticCapture ? "allow" : await askCapturePermission(id, control.signal);
           if (permission === "cancel") { control.abort(); control.signal.throwIfAborted(); }
           if (permission === "decline") captureNotice = "\n\nThe user declined a new screen capture. Do not claim to have seen the current screen; explain any inability to verify.";
@@ -735,14 +748,15 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
               if (captured) {
                 const saved = origin ? await persistScreenCheck(id, captured, control.signal) : await withTurnStorage(control.signal, async previous => {
                   if (source && !previous.pendingFirst?.some(item => item.id === source)) return false;
-                  const next = source ? { ...previous, pendingFirst: previous.pendingFirst?.map(item => item.id === source ? { ...item, prompt: { ...item.prompt, attachments: [...(item.prompt.attachments ?? []), captured], screenCheckCaptureId: captured.id } } : item) } :
+                  const next = source ? { ...previous, pendingFirst: previous.pendingFirst?.map(item => item.id === source ? { ...item, prompt: { ...item.prompt, attachments: [...(item.prompt.attachments ?? []), captured], screenCheckCaptureId: captured.id, screenCheckPhase } } : item) } :
                     { ...previous, blankDraftAttachments: [...(previous.blankDraftAttachments ?? []), captured] };
                   if (!await flush.commit(next, true)) return false;
                   publish(next);
                   return true;
                 });
                 if (!saved) throw new Error("The screen check could not be saved.");
-                prompt = { ...prompt, attachments: [...(prompt.attachments ?? []), captured], screenCheckCaptureId: captured.id };
+                prompt = { ...prompt, attachments: [...(prompt.attachments ?? []), captured], screenCheckCaptureId: captured.id,
+                  screenCheckPhase, screenCheckStepId: prompt.stepId };
               } else {
                 captureNotice = "\n\nA new screen capture was unavailable. Do not claim to have seen the current screen.";
                 if (stateRef.current?.activeProjectId === source) setError("No screen capture was available; continuing without new screen evidence.");
@@ -774,8 +788,11 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       // It is deliberately not eligible for a callout unless supplied by this turn.
       const evidence = prompt.attachments?.length ? prompt.attachments : priorEvidence.filter(item => images.has(item.id));
       const historicalNote = !prompt.attachments?.length && evidence.length ? "\n\nThe attachment is an earlier capture, for historical reference only; do not treat it as the current screen." : "";
-      const user = makeUserItem(prompt.text + captureNotice + historicalNote, evidence);
-      const followup = prompt.stepId && existing?.tutoring && resolveTutoringStep(existing.tutoring, prompt.stepId);
+      const checkEvidence = prompt.screenCheckCaptureId && evidence.find(attachment => attachment.id === prompt.screenCheckCaptureId);
+      const referenceId = prompt.screenCheckStepId ?? prompt.stepId;
+      const followup = referenceId && existing?.tutoring && resolveTutoringStep(existing.tutoring, referenceId);
+      const verification = !checkEvidence ? "" : `\n\nThe image with captureId ${JSON.stringify(checkEvidence.id)} is evidence from a screen check.${check?.reused || retryCapture ? " This is a retry of the saved capture, not a view of the live screen." : ""} If there is prior work or a step to assess, first say what looks on track or what appears wrong, and identify what cannot be verified. Do not infer success or failure from missing evidence. If the check is at the start, establish the visible starting state. Only suggest or revise guidance as appropriate; locating controls is secondary and not a substitute for verification.${onlyChecking ? " This is a check, not a request to start a new plan or add work to a completed task." : ""}`;
+      const user = makeUserItem(prompt.text + captureNotice + historicalNote + verification, evidence);
       validateImageBudget(materialize([user], images));
       submitted = await persistTurn(source, id, prompt, control.signal, !!check);
       if (!submitted) throw new Error("Your draft could not be submitted to local storage. Please retry before sending.");
@@ -813,7 +830,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
           directive => {
             const progress = currentProject?.tutoring ?? emptyTutoring();
             const index = Math.max(0, (currentProject?.prompts.length ?? 1) - 1);
-            if (onlyChecking && directive.kind !== "revise") throw new Error("A screen check may only adapt an unfinished plan.");
+            if (onlyChecking && (directive.kind !== "revise" || !checkEvidence)) throw new Error("A screen check may only adapt an unfinished plan when screen evidence is available.");
             if (directive.kind === "revise" || directive.kind === "pivot") reviseTutoring(progress, { overview: directive.kind === "pivot" ? directive.overview : directive.explanation, steps: directive.steps }, index, !currentProject?.pendingPostDoneCheck);
             else applyTutoring(progress, directive, index);
           })
@@ -857,7 +874,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     }
   }
   function checkScreen() {
-    if (scope && active?.tutoring && !composerLocked && !busyRef.current && !committingTurn.current) void runScreenCheck(scope, false);
+    if (scope && active?.tutoring && !composerLocked && !busyRef.current && !committingTurn.current) void runScreenCheck(scope, false, undefined, selectedStep?.id);
   }
   async function confirmDelete(projectId: string) {
     const previous = stateRef.current;
@@ -883,11 +900,16 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
     const errorKey = `${scope}:${index}:${prompt.submittedAt}`;
     const response = prompt.response;
     const step = prompt.stepId && tutoring ? resolveTutoringStep(tutoring, prompt.stepId) : undefined;
+    const capture = prompt.attachments?.find(item => item.id === prompt.screenCheckCaptureId) ?? (prompt.screenCheck ? prompt.attachments?.[0] : undefined);
+    const isCheck = !!prompt.screenCheck || !!capture;
+    const retryCheck = !!capture && prompt.screenCheckPhase === "manual" && response?.status === "interrupted" && latest && !!scope && active?.latestScreenCaptureId === capture.id;
     const generating = latest && !!currentActivity && (!response?.text || currentActivity.searching || currentActivity.stopping || currentActivity.preparing);
     return <>
-      <div className="conversation-prompt"><p>{prompt.text}</p><div className="submitted-captures">{(prompt.attachments ?? []).map((attachment, number) => <button key={attachment.id} aria-label={`View submitted screenshot ${number + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} /></button>)}</div></div>
+      {!prompt.screenCheck && <div className="conversation-prompt"><p>{prompt.text}</p><div className="submitted-captures">{(prompt.attachments ?? []).filter(item => item.id !== capture?.id).map((attachment, number) => <button key={attachment.id} aria-label={`View submitted screenshot ${number + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} /></button>)}</div></div>}
+      {isCheck && <ScreenCheckEntry status={response?.status === "complete" ? "saved" : response?.status === "interrupted" ? "failed" : "pending"}
+        thumbnail={capture && <button type="button" aria-label="View screen-check screenshot" onClick={event => openViewer(capture, scope, event.currentTarget)}><CaptureImage attachment={capture} projectId={scope} onError={imageError} /></button>} />}
       {prompt.redirectedToFreshProject && <small>Kept here as part of the project history, without answering.</small>}
-      {generating && <div className="response-progress" role="status"><span className="ai-spinner" aria-hidden="true" /><span>{currentActivity.stopping ? "Stopping response…" : currentActivity.searching ? "Searching the web…" : currentActivity.preparing ? "Preparing guidance…" : "Generating response…"}</span></div>}
+      {generating && (!isCheck || currentActivity.stopping || currentActivity.searching) && <div className="response-progress" role="status"><span className="ai-spinner" aria-hidden="true" /><span>{currentActivity.stopping ? "Stopping response…" : currentActivity.searching ? "Searching the web…" : currentActivity.preparing ? "Preparing guidance…" : "Generating response…"}</span></div>}
       {response && (response.text || response.status === "interrupted") && <article className="conversation-answer" aria-label="TutorPoint response">
         {response.text && !hideResponseText && <AssistantMarkdown text={response.text} citations={response.citations} />}
         {response.status === "interrupted" && <div className="response-failed"><small>{response.text ? "Interrupted" : "Response did not complete"}</small>
@@ -895,6 +917,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         </div>}
         {step && response.status === "complete" && response.text && <ReturnToStep stepNumber={step.number} onReturn={() => returnToStep(step.id)} />}
       </article>}
+      {retryCheck && scope && <button type="button" className="dismiss-callout" disabled={composerLocked} onClick={() => void runScreenCheck(scope, false, capture, prompt.screenCheckStepId)}>Retry screen analysis</button>}
     </>;
   }
   function threadTurn(prompt: ProjectPrompt, index: number, isCurrent: boolean) {
@@ -972,6 +995,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
             </>}
           </section>;
         })}</div>}
+        {currentActivity?.capturingScreen && <ScreenCheckEntry status="pending" />}
         {pending?.status === "failed" && <div className="response-failed pending-error"><small>Response did not complete</small>{pending.error && !dismissedErrors.has(`${pending.id}:${pending.prompt.submittedAt}`) && <DismissibleError message={pending.error} onDismiss={() => dismissError(`${pending.id}:${pending.prompt.submittedAt}`)} />}</div>}
         {active?.pendingPostDoneCheck && !currentActivity && savingStep !== scope && <section className="screen-check-recovery" aria-label="Screen-check recovery">
           <p role="status">{postDoneRetries[active.id] ? "The checkpoint is saved, but analysis did not finish. Your progress is unchanged." : "Your progress is saved. Continue without the pending check."}</p>
