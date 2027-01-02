@@ -14,6 +14,7 @@ import { FreshProjectSuggestion, type FreshProjectDecision } from "./FreshProjec
 import { copyFreshProjectAttachments, hasBlankDraft, openFreshProject } from "./freshProject";
 import { createCalloutController } from "./visualCallouts";
 import type { TutoringCallout } from "./tutoringProtocol";
+import { AlwaysOnTopToggle, ScreenCheckButton } from "./WindowControls";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { DismissibleError } from "./DismissibleError";
 import { OpenAiSettings } from "./OpenAiSettings";
@@ -804,7 +805,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
 
   return <main className="glass" inert={closing || busy}>
     {edges.map(edge => <div key={edge} className={`resize resize-${edge}`} onMouseDown={event => { if (event.button === 0) void appWindow.startResizeDragging(edge); }} />)}
-    <header className="titlebar" onMouseDown={event => startHeaderDrag(event, () => void appWindow.startDragging())}><span className="app-title">TutorPoint{Object.keys(activity).length > 0 && <Spinner label="Generating a response" />}</span><div className="window-controls"><button aria-label="Minimize" onClick={() => void appWindow.minimize()}>−</button><button aria-label="Close" disabled={!closeReady} onClick={() => void appWindow.close()}>×</button></div></header>
+    <header className="titlebar" onMouseDown={event => startHeaderDrag(event, () => void appWindow.startDragging())}><span className="app-title">TutorPoint{Object.keys(activity).length > 0 && <Spinner label="Generating a response" />}</span><div className="window-controls"><AlwaysOnTopToggle /><button aria-label="Minimize" onClick={() => void appWindow.minimize()}>−</button><button aria-label="Close" disabled={!closeReady} onClick={() => void appWindow.close()}>×</button></div></header>
     {error && <DismissibleError message={error} className="project-error" onDismiss={() => setError("")} />}
     {view === "settings" ? <section className="settings" aria-label="Settings">
       <div className="project-heading"><button className="round-icon action-icon" aria-label="Back" onClick={() => setView("prompt")}><ArrowIcon direction="left" /></button><h1>Settings</h1></div>
@@ -872,8 +873,10 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
           <textarea ref={textarea} rows={1} aria-label="Describe your task" placeholder={currentActivity ? "" : "Describe what you'd like to do..."} value={currentActivity ? "" : draft} disabled={!state || composerLocked} onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
           <div className="draft-captures">{attachments.map((attachment, index) => <div className="draft-capture" key={attachment.id}><button aria-label={`View screenshot ${index + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} showBoundary={false} /><span>{index + 1}</span></button><button className="round-icon remove-capture" aria-label={`Remove screenshot ${index + 1}`} disabled={composerLocked} onClick={() => void removeAttachment(attachment.id)}><CloseIcon /></button></div>)}</div>
           <div className="composer-actions">
-            <button className="select-capture" aria-label="Select screen region" disabled={!state || composerLocked} onClick={() => void selectRegion()}>▧</button>
-            {active?.tutoring && <button type="button" disabled={composerLocked || savingStep === scope} onClick={() => void checkScreen()}>Check screen</button>}
+            <div className="capture-actions">
+              <button className="select-capture" aria-label="Select screen region" disabled={!state || composerLocked} onClick={() => void selectRegion()}>▧</button>
+              {active?.tutoring && <ScreenCheckButton disabled={composerLocked || savingStep === scope} onClick={checkScreen} />}
+            </div>
             <button className="round-icon action-icon send" type="button" aria-label={currentActivity ? "Stop response" : "Send task"} disabled={currentActivity ? currentActivity.stopping : !state || composerLocked || !draft.trim()} onClick={() => { if (currentActivity && runId) stopRun(runId); else void send(); }}>{currentActivity ? <StopIcon /> : <ArrowIcon />}</button>
           </div>
         </section>

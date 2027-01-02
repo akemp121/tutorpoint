@@ -1,0 +1,8 @@
+.always-on-top-control { position: relative; display: inline-flex; }
+.window-controls .always-on-top-toggle { display: grid; place-items: center; height: 24px; }
+.always-on-top-toggle svg, .screen-check-button svg { width: 19px; height: 19px; }
+.window-controls .always-on-top-toggle[aria-pressed="true"] { background: rgba(92, 170, 255, .3); }
+.always-on-top-error { position: absolute; z-index: 5; top: 28px; right: 0; width: 230px; padding: 8px; border: 1px solid currentColor; border-radius: 6px; background: var(--solid-surface); font-size: 13px; user-select: text; }
+.capture-actions { display: flex; align-items: center; gap: 2px; }
+.composer-actions .screen-check-button { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; margin-left: 4px; margin-right: auto; border-radius: 5px; }
+.always-on-top-toggle:focus-visible, .screen-check-button:focus-visible { outline: 2px solid #5caaff; outline-offset: 2px; }
