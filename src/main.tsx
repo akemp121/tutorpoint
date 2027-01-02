@@ -81,6 +81,20 @@ const noPrompts: ProjectPrompt[] = [];
 const stoppedMessage = "Response stopped.";
 const missingKeyMessage = "Add your OpenAI API key in Settings before sending. Your draft is unchanged.";
 
+function screenDecisionContext(project: Project | undefined, submittedImages = 0) {
+  const tutoring = project?.tutoring;
+  const activePlan = tutoring?.activePlan == null ? undefined : tutoring.plans[tutoring.activePlan];
+  const guidancePrompt = activePlan?.groups[0]?.promptIndex;
+  return JSON.stringify({
+    project: project?.name,
+    taskRequest: guidancePrompt == null ? undefined : project?.prompts[guidancePrompt]?.text.slice(0, 1500),
+    guidance: tutoringContext(tutoring),
+    recentRequests: project?.prompts.filter(item => !item.screenCheck && !item.redirectedToFreshProject).slice(-4).map(item => item.text.slice(0, 1500)),
+    evidence: { submittedImages, hasEarlierCheckpoint: !!project && !!latestScreenCapture(project) },
+    declinedProjectShifts: project?.declinedProjectShifts ?? [],
+  });
+}
+
 export function ProjectApp({ persistence }: { persistence: ProjectPersistence }) {
   const [state, setState] = useState<ProjectState | null>(null);
   const [error, setError] = useState("");
@@ -479,7 +493,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       const current = stateRef.current?.projects.find(project => project.id === id);
       if (!current?.tutoring) return;
       if (postDone && !retry) {
-        const decision = await decideScreen({ phase: "post_done", prompt: "The user marked the current step done.", context: tutoringContext(current.tutoring), hasScreenshot: !!latestScreenCapture(current), suppressFreshProject: true }, aiOptions, { signal: control.signal }, requestOpenAi);
+        const decision = await decideScreen({ phase: "post_done", prompt: "The user marked the current step done.", context: screenDecisionContext(current), hasScreenshot: !!latestScreenCapture(current), suppressFreshProject: true }, aiOptions, { signal: control.signal }, requestOpenAi);
         control.signal.throwIfAborted();
         if (decision.kind !== "agent_capture") return;
         if (!captureSettingsRef.current.automaticCapture) {
@@ -610,8 +624,13 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         markActivity(id, { preparing: true });
         const shiftKey = prompt.text.trim().toLowerCase().replace(/\s+/g, " ").slice(0, 1000);
         const declined = origin?.declinedProjectShifts ?? [];
-        const context = JSON.stringify({ project: origin?.name, guidance: tutoringContext(origin?.tutoring), recentRequests: origin?.prompts.filter(item => !item.screenCheck && !item.redirectedToFreshProject).slice(-4).map(item => item.text.slice(0, 1500)), declinedProjectShifts: declined });
-        const decision = await decideScreen({ phase: "user_prompt", prompt: prompt.text, context, hasScreenshot: !!prompt.attachments?.length || (!!origin && !!latestScreenCapture(origin)), suppressFreshProject: !origin || declined.includes(shiftKey) }, options, { signal: control.signal }, requestOpenAi).catch(() => ({ kind: "continue" } as const));
+        const context = screenDecisionContext(origin, prompt.attachments?.length);
+        const decision = await decideScreen({ phase: "user_prompt", prompt: prompt.text, context, hasScreenshot: !!prompt.attachments?.length || (!!origin && !!latestScreenCapture(origin)), suppressFreshProject: !origin || declined.includes(shiftKey) }, options, { signal: control.signal }, requestOpenAi).catch(() => {
+          control.signal.throwIfAborted();
+          captureNotice = "\n\nScreen-check planning failed and no fresh screenshot was taken. Do not claim to see the current screen.";
+          if (stateRef.current?.activeProjectId === source) setError("TutorPoint could not decide whether to check the screen. Continuing without a new capture.");
+          return { kind: "continue" } as const;
+        });
         control.signal.throwIfAborted();
         if (decision.kind === "fresh_project" && origin) {
           const blankAtChoice = stateRef.current!;
