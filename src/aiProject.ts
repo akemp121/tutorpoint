@@ -24,13 +24,14 @@ export function setComposer(state: ProjectState, id: string | null, change: (pro
   return replaceProject(state, id, project => {
     if (project.prompts[project.prompts.length - 1]?.response?.status === "streaming") return project;
     const prompt = change({ text: project.draft, attachments: project.draftAttachments, submittedAt: "" });
-    return { ...project, draft: prompt.text, draftAttachments: prompt.attachments };
+    return { ...project, draft: prompt.text, draftAttachments: prompt.attachments,
+      draftStepId: prompt.text.trim() ? project.draftStepId : undefined };
   });
 }
 
 export function beginTurn(state: ProjectState, sourceId: string | null, id: string, prompt: ProjectPrompt): ProjectState {
   if (state.projects.some(project => project.id === id)) return replaceProject(state, id, project => ({ ...project,
-    draft: "", draftAttachments: [], prompts: [...project.prompts, { ...prompt, response: { status: "streaming", text: "" } }],
+    draft: "", draftAttachments: [], draftStepId: undefined, prompts: [...project.prompts, { ...prompt, stepId: prompt.stepId ?? (prompt.screenCheck ? undefined : project.draftStepId), response: { status: "streaming", text: "" } }],
   }));
   return { ...state, activeProjectId: state.activeProjectId === sourceId ? id : state.activeProjectId,
     ...(sourceId === null ? { blankDraft: "", blankDraftAttachments: [] } : {}),
@@ -86,7 +87,7 @@ export function updateTurn(state: ProjectState, id: string, text: string, outcom
     return { ...project,
       ...(tutoring !== project.tutoring ? { tutoring } : {}),
       ...(outcome && "answer" in outcome ? { context: { model: outcome.model, items: outcome.answer.context, inputTokens: outcome.answer.inputTokens } } : {}),
-      ...(response.status === "interrupted" && !prompt.screenCheck ? { draft: prompt.text, draftAttachments: prompt.attachments } : {}),
+      ...(response.status === "interrupted" && !prompt.screenCheck ? { draft: prompt.text, draftAttachments: prompt.attachments, draftStepId: prompt.stepId } : {}),
       prompts: [...project.prompts.slice(0, -1), { ...prompt, response }],
     };
   });

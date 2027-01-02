@@ -1,0 +1,3 @@
+.guidance-thread { min-width: 0; margin: 0 4px 12px; }
+.guidance-thread summary { cursor: pointer; }
+.guidance-return { max-width: 100%; cursor: pointer; border: 1px solid var(--secondary); border-radius: 6px; padding: 3px 8px; color: inherit; background: var(--solid-surface); }

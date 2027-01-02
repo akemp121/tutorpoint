@@ -79,7 +79,7 @@ test('revisions preserve completed progress and archive only presented supersede
     assert.deepEqual(tutoringSteps(completed.plans[0]), ['one', 'two', 'three']);
     const reviewing = navigateTutoring(completed, -1);
     const revised = reviseTutoring(reviewing, { overview: 'Adjusted', steps: ['fix'] }, 1, true);
-    assert.deepEqual(revised.plans[0].revisions, [{ promptIndex: 0, overview: 'Original', steps: ['two'] }]);
+    assert.deepEqual(revised.plans[0].revisions, [{ promptIndex: 0, overview: 'Original', steps: ['two'], stepIds: ['step:0:1'] }]);
     assert.equal(revised.plans[0].viewed, 0);
     const again = reviseTutoring(revised, { overview: 'Again', steps: ['different'] }, 2, true);
     assert.deepEqual(again.plans[0].revisions.map(group => group.steps), [['two'], ['fix']]);
@@ -93,5 +93,42 @@ test('revisions preserve completed progress and archive only presented supersede
     const first = reviseTutoring(original, { overview: 'Replacement', steps: ['x'] }, 1, true);
     assert.equal(first.plans[0].overview, 'Replacement');
     assert.ok(validTutoring(first, 2));
+  } finally { await server.close(); }
+});
+
+test('stable identities resolve completed and superseded guidance across revisions and corrections', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false } });
+  try {
+    const { emptyTutoring, applyTutoring, completeTutoringStep, reviseTutoring, viewedTutoringStep, resolveTutoringStep, validTutoring } = await server.ssrLoadModule('/src/tutoring.ts');
+    let state = applyTutoring(emptyTutoring(), { kind: 'plan', mode: 'new', overview: 'Plan', steps: ['one', 'two', 'three'] }, 0);
+    const first = viewedTutoringStep(state).id;
+    state = completeTutoringStep(state);
+    const second = viewedTutoringStep(state).id;
+    state = reviseTutoring(state, { overview: 'Revised', steps: ['replacement'] }, 1, true);
+    state = JSON.parse(JSON.stringify(state));
+    assert.equal(resolveTutoringStep(state, first).instruction, 'one');
+    assert.deepEqual([resolveTutoringStep(state, second).instruction, resolveTutoringStep(state, second).number, resolveTutoringStep(state, second).superseded], ['two', 2, true]);
+    assert.notEqual(viewedTutoringStep(state).id, second);
+    assert.ok(validTutoring(state, 2));
+    state.plans[0].groups[1].stepIds = [first];
+    assert.equal(validTutoring(state, 2), false);
+  } finally { await server.close(); }
+});
+
+test('interrupted follow-up retains its step identity for retry and restart', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false } });
+  try {
+    const { beginTurn, updateTurn } = await server.ssrLoadModule('/src/aiProject.ts');
+    const { recoverInterrupted } = await server.ssrLoadModule('/src/projectStore.ts');
+    let state = { projects: [{ id: 'p', name: 'P', draft: '', prompts: [{ text: 'start', submittedAt: '2025-01-01T00:00:00Z' }] }], activeProjectId: 'p', blankDraft: '' };
+    const prompt = { text: 'why?', submittedAt: '2025-01-01T00:00:00Z', stepId: 'step:0:0' };
+    state = beginTurn(state, 'p', 'p', prompt);
+    const recovered = recoverInterrupted(JSON.parse(JSON.stringify(state)));
+    assert.equal(recovered.projects[0].draftStepId, prompt.stepId);
+    state = updateTurn(state, 'p', '', { error: 'failed' });
+    assert.equal(state.projects[0].draftStepId, prompt.stepId);
+    state = beginTurn(state, 'p', 'p', { text: 'why again?', submittedAt: prompt.submittedAt });
+    assert.equal(state.projects[0].prompts.at(-1).stepId, prompt.stepId);
+    assert.equal(state.projects[0].draftStepId, undefined);
   } finally { await server.close(); }
 });

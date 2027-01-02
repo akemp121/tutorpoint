@@ -23,7 +23,9 @@ import { loadAiOptions, saveAiOptions } from "./openAiPreferences";
 import { aiError, generateTitle, makeUserItem, materialize, prepareImages, requestOpenAi, streamAnswer, streamTutoringAnswer, usedCaptureIds, validateImageBudget, type AiOptions, type Answer, type TurnControl } from "./aiConversation";
 import { decideScreen } from "./screenDecision";
 import { beginTurn, contextFor, recordTurnEvidence, replaceProject, setComposer, updateTurn } from "./aiProject";
-import { applyTutoring, completeTutoringStep, emptyTutoring, navigateTutoring, reviseTutoring, tutoringContext, tutoringSteps } from "./tutoring";
+import { applyTutoring, archivedTutoringStepId, completeTutoringStep, emptyTutoring, navigateTutoring, resolveTutoringStep, reviseTutoring, tutoringContext, tutoringSteps } from "./tutoring";
+import { guidanceThreads } from "./guidanceThreads";
+import { GuidanceThread, ReturnToStep } from "./GuidanceThread";
 import { HistoricalTutoringPlan, SupersededTutoringGuidance, TutoringGuidance } from "./TutoringGuidance";
 
 export interface ProjectPersistence {
@@ -123,6 +125,8 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const conversation = useRef<HTMLDivElement | null>(null);
   const latestTurn = useRef<HTMLElement | null>(null);
   const [savingStep, setSavingStep] = useState<string | null>(null);
+  const [returnTarget, setReturnTarget] = useState<{ projectId: string; stepId: string } | null>(null);
+  const guidanceHeading = useRef<HTMLDivElement | null>(null);
   const followConversation = useRef(true);
   const anchoredTurn = useRef("");
   const workArea = useRef<HTMLDivElement | null>(null);
@@ -289,18 +293,6 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const prompts = preview && savedPrompts[savedPrompts.length - 1]?.submittedAt !== preview.submittedAt ? [...savedPrompts, preview] : savedPrompts;
   const hasConversation = prompts.length > 0;
   const turnKey = hasConversation ? `${runId}:${prompts.length}:${prompts[prompts.length - 1].submittedAt}` : "";
-  React.useLayoutEffect(() => {
-    const panel = conversation.current;
-    const latest = latestTurn.current;
-    if (!panel || !latest) { anchoredTurn.current = ""; return; }
-    if (anchoredTurn.current !== turnKey) {
-      anchoredTurn.current = turnKey;
-      followConversation.current = true;
-      panel.scrollTop = latest.offsetTop;
-    } else if (followConversation.current && savedPrompts[savedPrompts.length - 1]?.response?.text) {
-      panel.scrollTop = panel.scrollHeight - panel.clientHeight;
-    }
-  }, [turnKey, view, savedPrompts]);
   const composerLocked = !!currentActivity || (!!scope && savingStep === scope) || !!active?.pendingPostDoneCheck || pending?.status === "pending" || active?.prompts[active.prompts.length - 1]?.response?.status === "streaming";
   const tutoring = active?.tutoring;
   const plan = tutoring?.activePlan == null ? undefined : tutoring.plans[tutoring.activePlan];
@@ -308,6 +300,49 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const planComplete = !!plan && plan.completed === tutoringSteps(plan).length;
   const hidingNextStep = !!active?.pendingPostDoneCheck && !planComplete;
   const viewedIndex = plan ? (hidingNextStep ? Math.min(plan.viewed, Math.max(0, plan.completed - 1)) : plan.viewed) : 0;
+  const threads = tutoring && guidanceThreads(tutoring, viewedIndex, prompts);
+  const selectedStep = threads?.selectedStep;
+  const threadedIndices = new Set([
+    ...(threads?.selectedTurns.map(turn => turn.index) ?? []),
+    ...(threads?.otherThreads.flatMap(thread => thread.turns.map(turn => turn.index)) ?? []),
+  ]);
+  React.useLayoutEffect(() => {
+    const panel = conversation.current;
+    const latest = latestTurn.current;
+    if (!panel || !latest) { anchoredTurn.current = ""; return; }
+    if (anchoredTurn.current !== turnKey) {
+      anchoredTurn.current = turnKey;
+      followConversation.current = true;
+      // A follow-up under a step has nested offset parents; scroll within the pane.
+      panel.scrollTop += latest.getBoundingClientRect().top - panel.getBoundingClientRect().top;
+    } else if (followConversation.current && savedPrompts[savedPrompts.length - 1]?.response?.text) {
+      panel.scrollTop = panel.scrollHeight - panel.clientHeight;
+    }
+  }, [turnKey, view, savedPrompts]);
+  React.useLayoutEffect(() => {
+    if (!returnTarget) return;
+    if (returnTarget.projectId !== scope) { setReturnTarget(null); return; }
+    if (!tutoring || !conversation.current || view !== "prompt") return;
+    const step = resolveTutoringStep(tutoring, returnTarget.stepId);
+    if (!step) { setReturnTarget(null); return; }
+    let destination: HTMLElement | null | undefined;
+    if (step.superseded) {
+      const archive = Array.from(conversation.current.querySelectorAll<HTMLElement>("[data-archived-step]")).find(node => node.dataset.archivedStep === step.id);
+      const details = archive?.closest("details");
+      if (details instanceof HTMLDetailsElement) details.open = true;
+      destination = archive;
+    } else if (step.planIndex !== tutoring.activePlan) {
+      const history = conversation.current.querySelector<HTMLElement>(`[data-history-plan="${step.planIndex}"] details`);
+      if (history instanceof HTMLDetailsElement) history.open = true;
+      destination = history?.querySelector<HTMLElement>(`section[aria-label="Step ${step.number}"]`);
+    } else if (step.id === selectedStep?.id) destination = guidanceHeading.current;
+    if (!destination) return;
+    if (!destination.matches("summary, [tabindex]")) destination.tabIndex = -1;
+    destination.focus({ preventScroll: true });
+    destination.scrollIntoView({ block: "nearest" });
+    followConversation.current = false;
+    setReturnTarget(null);
+  }, [returnTarget, tutoring, scope, view, selectedStep?.id]);
   useEffect(() => {
     let live = true;
     setVisibleDiagram(null);
@@ -327,6 +362,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   }, [calloutCandidate, calloutEventsReady, settings, view, viewer, scope, tutoring, composerLocked, active?.latestScreenCaptureId]);
   function viewStep(index: number) {
     if (!scope || !plan) return;
+    followConversation.current = false;
     update(previous => replaceProject(previous, scope, project => {
       let next = project.tutoring;
       if (!next || !Number.isInteger(index) || index < 0 || index > (hidingNextStep ? plan.completed - 1 : plan.completed)) return project;
@@ -340,6 +376,13 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       }
       return { ...project, tutoring: next };
     }));
+  }
+  function returnToStep(stepId: string) {
+    if (!scope || !tutoring) return;
+    const step = resolveTutoringStep(tutoring, stepId);
+    if (!step) return;
+    if (!step.superseded && step.planIndex === tutoring.activePlan) viewStep(step.stepIndex);
+    setReturnTarget({ projectId: scope, stepId });
   }
   async function doneStep() {
     if (!scope || !plan || !tutoring || composerLocked || busyRef.current || committingTurn.current || runs.current.has(scope) || flush.isClosing()) return;
@@ -448,7 +491,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       const started = beginTurn(previous, source, id, prompt);
       const next = replaceProject(started, id, project => {
         const original = preserveDraft ? previous.projects.find(item => item.id === id) : undefined;
-        const copy = original ? { ...project, draft: original.draft, draftAttachments: original.draftAttachments } : project;
+        const copy = original ? { ...project, draft: original.draft, draftAttachments: original.draftAttachments, draftStepId: original.draftStepId } : project;
         return recordTurnEvidence(copy, prompt);
       });
       if (!await flush.commit(next)) return false;
@@ -626,7 +669,8 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       setCalloutCandidate(null);
     }
     const checkPrompt = check?.postDone ? "The user marked the previous step Done. Assess what is visible in the saved checkpoint and adapt the remaining guidance only if needed. Do not mark any further steps complete or add work to a completed task." : "Please check my screen and help me understand what is visible in relation to my current guidance.";
-    let prompt: ProjectPrompt = { text: check ? checkPrompt : draft, attachments: check ? [check.capture] : attachments,
+    const stepId = !check ? origin?.draftStepId ?? selectedStep?.id : undefined;
+    let prompt: ProjectPrompt = { text: check ? checkPrompt : draft, attachments: check ? [check.capture] : attachments, ...(stepId ? { stepId } : {}),
       ...(check ? { screenCheck: true, screenCheckCaptureId: check.capture.id } : pending?.prompt.screenCheckCaptureId ? { screenCheckCaptureId: pending.prompt.screenCheckCaptureId } : {}), submittedAt: new Date().toISOString() };
     let captureNotice = "";
     let onlyChecking = !!check;
@@ -731,6 +775,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       const evidence = prompt.attachments?.length ? prompt.attachments : priorEvidence.filter(item => images.has(item.id));
       const historicalNote = !prompt.attachments?.length && evidence.length ? "\n\nThe attachment is an earlier capture, for historical reference only; do not treat it as the current screen." : "";
       const user = makeUserItem(prompt.text + captureNotice + historicalNote, evidence);
+      const followup = prompt.stepId && existing?.tutoring && resolveTutoringStep(existing.tutoring, prompt.stepId);
       validateImageBudget(materialize([user], images));
       submitted = await persistTurn(source, id, prompt, control.signal, !!check);
       if (!submitted) throw new Error("Your draft could not be submitted to local storage. Please retry before sending.");
@@ -764,7 +809,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
         },
       };
       const answer = tutoringMode
-        ? await streamTutoringAnswer(options, history.items, user, images, history.inputTokens, turn, tutoringContext(currentProject?.tutoring), undefined,
+        ? await streamTutoringAnswer(options, history.items, user, images, history.inputTokens, turn, followup ? JSON.stringify({ guidance: tutoringContext(currentProject?.tutoring), followupTo: { number: followup.number, instruction: followup.instruction.slice(0, 3000), superseded: followup.superseded } }) : tutoringContext(currentProject?.tutoring), undefined,
           directive => {
             const progress = currentProject?.tutoring ?? emptyTutoring();
             const index = Math.max(0, (currentProject?.prompts.length ?? 1) - 1);
@@ -833,6 +878,31 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
   const listed = entries.filter(project => project.name.toLowerCase().includes(search.toLowerCase())).sort((a, b) => b.time.localeCompare(a.time));
   const deleteProject = entries.find(project => project.id === deleting);
 
+  function turnBody(prompt: ProjectPrompt, index: number, hideResponseText = false) {
+    const latest = index === prompts.length - 1;
+    const errorKey = `${scope}:${index}:${prompt.submittedAt}`;
+    const response = prompt.response;
+    const step = prompt.stepId && tutoring ? resolveTutoringStep(tutoring, prompt.stepId) : undefined;
+    const generating = latest && !!currentActivity && (!response?.text || currentActivity.searching || currentActivity.stopping || currentActivity.preparing);
+    return <>
+      <div className="conversation-prompt"><p>{prompt.text}</p><div className="submitted-captures">{(prompt.attachments ?? []).map((attachment, number) => <button key={attachment.id} aria-label={`View submitted screenshot ${number + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} /></button>)}</div></div>
+      {prompt.redirectedToFreshProject && <small>Kept here as part of the project history, without answering.</small>}
+      {generating && <div className="response-progress" role="status"><span className="ai-spinner" aria-hidden="true" /><span>{currentActivity.stopping ? "Stopping response…" : currentActivity.searching ? "Searching the web…" : currentActivity.preparing ? "Preparing guidance…" : "Generating response…"}</span></div>}
+      {response && (response.text || response.status === "interrupted") && <article className="conversation-answer" aria-label="TutorPoint response">
+        {response.text && !hideResponseText && <AssistantMarkdown text={response.text} citations={response.citations} />}
+        {response.status === "interrupted" && <div className="response-failed"><small>{response.text ? "Interrupted" : "Response did not complete"}</small>
+          {response.error && !dismissedErrors.has(errorKey) && <DismissibleError message={response.error} onDismiss={() => dismissError(errorKey)} />}
+        </div>}
+        {step && response.status === "complete" && response.text && <ReturnToStep stepNumber={step.number} onReturn={() => returnToStep(step.id)} />}
+      </article>}
+    </>;
+  }
+  function threadTurn(prompt: ProjectPrompt, index: number, isCurrent: boolean) {
+    return <section className="conversation-turn" key={`${index}:${prompt.submittedAt}`} ref={isCurrent && index === prompts.length - 1 ? latestTurn : undefined}>
+      {turnBody(prompt, index)}
+    </section>;
+  }
+
   return <main className="glass" inert={closing || busy}>
     {edges.map(edge => <div key={edge} className={`resize resize-${edge}`} onMouseDown={event => { if (event.button === 0) void appWindow.startResizeDragging(edge); }} />)}
     <header className="titlebar" onMouseDown={event => startHeaderDrag(event, () => void appWindow.startDragging())}><span className="app-title">TutorPoint{Object.keys(activity).length > 0 && <Spinner label="Generating a response" />}</span><div className="window-controls"><AlwaysOnTopToggle /><button aria-label="Minimize" onClick={() => void appWindow.minimize()}>−</button><button aria-label="Close" disabled={!closeReady} onClick={() => void appWindow.close()}>×</button></div></header>
@@ -864,32 +934,42 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
       <div className={`work-area${hasConversation ? " work-area--conversation" : ""}`} ref={workArea}>
         {hasConversation && <div className="conversation" aria-label="Conversation" tabIndex={0} ref={conversation} onScroll={() => {
           const panel = conversation.current;
-          if (panel && latestTurn.current) followConversation.current = panel.scrollTop >= latestTurn.current.offsetTop - 2 && panel.scrollHeight - panel.scrollTop - panel.clientHeight < 48;
+          if (panel && latestTurn.current) {
+            const bounds = panel.getBoundingClientRect();
+            const turn = latestTurn.current.getBoundingClientRect();
+            followConversation.current = turn.top <= bounds.bottom && turn.bottom - bounds.bottom < 48;
+          }
         }}>{!!active?.screenChecks?.length && <details className="tutoring-history">
           <summary>Screen-check history ({active.screenChecks.length})</summary>
           <div className="submitted-captures">{[...active.screenChecks].reverse().map((attachment, index) => <button key={attachment.id} aria-label={`View screen check ${active.screenChecks!.length - index}`} onClick={event => openViewer(attachment, active.id, event.currentTarget)}><CaptureImage attachment={attachment} projectId={active.id} onError={imageError} /></button>)}</div>
-        </details>}{prompts.map((prompt, index) => {
-          const latest = index === prompts.length - 1;
-          const errorKey = `${scope}:${index}:${prompt.submittedAt}`;
-          const response = prompt.response;
-          const historical = tutoring?.plans.find(item => item !== plan && item.groups[0].promptIndex === index);
+        </details>}
+        {!!threads?.otherThreads.length && <details className="tutoring-history">
+          <summary>Other step follow-ups</summary>
+          {threads.otherThreads.map(({ step, turns }) => <GuidanceThread key={step.id} stepNumber={step.number}>
+            {turns.map(turn => threadTurn(turn.prompt, turn.index, false))}
+          </GuidanceThread>)}
+        </details>}
+        {prompts.map((prompt, index) => {
+          const historicalIndex = tutoring?.plans.findIndex(item => item !== plan && item.groups[0].promptIndex === index) ?? -1;
+          const historical = tutoring?.plans[historicalIndex];
           const historicalSteps = historical ? tutoringSteps(historical) : [];
           const isPlanAnchor = !!plan && planAnchor === index;
           const steps = isPlanAnchor ? tutoringSteps(plan) : [];
-          const generating = latest && !!currentActivity && (!response?.text || currentActivity.searching || currentActivity.stopping || currentActivity.preparing);
-          return <section className="conversation-turn" key={`${index}:${prompt.submittedAt}`} ref={latest ? latestTurn : undefined}>
-            <div className="conversation-prompt"><p>{prompt.text}</p><div className="submitted-captures">{(prompt.attachments ?? []).map((attachment, number) => <button key={attachment.id} aria-label={`View submitted screenshot ${number + 1}`} onClick={event => openViewer(attachment, scope, event.currentTarget)}><CaptureImage attachment={attachment} projectId={scope} onError={imageError} /></button>)}</div></div>
-            {prompt.redirectedToFreshProject && <small>Kept here as part of the project history, without answering.</small>}
-            {generating && <div className="response-progress" role="status"><span className="ai-spinner" aria-hidden="true" /><span>{currentActivity.stopping ? "Stopping response…" : currentActivity.searching ? "Searching the web…" : currentActivity.preparing ? "Preparing guidance…" : "Generating response…"}</span></div>}
-            {response && (response.text || response.status === "interrupted") && <article className="conversation-answer" aria-label="TutorPoint response">
-              {response.text && <AssistantMarkdown text={historical ? "" : response.text} citations={response.citations} />}
-              {response.status === "interrupted" && <div className="response-failed"><small>{response.text ? "Interrupted" : "Response did not complete"}</small>
-                {response.error && !dismissedErrors.has(errorKey) && <DismissibleError message={response.error} onDismiss={() => dismissError(errorKey)} />}
-              </div>}
-            </article>}
-            {historical && <HistoricalTutoringPlan overview={historical.overview} steps={historicalSteps.map(text => ({ text }))} presentedCount={Math.min(historicalSteps.length, historical.completed + 1)} completed={historical.completed === historicalSteps.length} />}
-            {tutoring?.plans.flatMap(item => item.revisions ?? []).filter(item => item.promptIndex === index).map((item, revision) => <SupersededTutoringGuidance key={revision} overview={item.overview} steps={item.steps.map(text => ({ text }))} />)}
-            {isPlanAnchor && <TutoringGuidance steps={steps.map(text => ({ text }))} viewedIndex={viewedIndex} presentedCount={hidingNextStep ? plan.completed : Math.min(steps.length, plan.completed + 1)} completed={planComplete} doneDisabled={composerLocked || savingStep === scope} onViewStep={viewStep} onDone={() => void doneStep()} />}
+          const archives = tutoring?.plans.flatMap((item, planIndex) => (item.revisions ?? []).flatMap((group, revisionIndex) =>
+            group.promptIndex === index ? [{ group, key: `${planIndex}:${revisionIndex}`, revisionIndex }] : [])) ?? [];
+          const threaded = threadedIndices.has(index);
+          if (threaded && !historical && !isPlanAnchor && !archives.length) return null;
+          return <section className="conversation-turn" key={`${index}:${prompt.submittedAt}`} ref={!threaded && index === prompts.length - 1 ? latestTurn : undefined}>
+            {!threaded && turnBody(prompt, index, !!historical)}
+            {historical && <div data-history-plan={historicalIndex}><HistoricalTutoringPlan overview={historical.overview} steps={historicalSteps.map(text => ({ text }))} presentedCount={historical.completed} completed={historical.completed === historicalSteps.length} /></div>}
+            {archives.map(({ group, key, revisionIndex }) => <SupersededTutoringGuidance key={key} overview={group.overview} steps={group.steps.map(text => ({ text }))} stepIds={group.steps.map((_, stepIndex) => archivedTutoringStepId(group, revisionIndex, stepIndex))} />)}
+            {isPlanAnchor && <>
+              {threaded && prompt.response?.text && <AssistantMarkdown text={prompt.response.text} citations={prompt.response.citations} />}
+              <TutoringGuidance headingRef={guidanceHeading} steps={steps.map(text => ({ text }))} viewedIndex={viewedIndex} presentedCount={hidingNextStep ? plan.completed : Math.min(steps.length, plan.completed + 1)} completed={planComplete} doneDisabled={composerLocked || savingStep === scope} onViewStep={viewStep} onDone={() => void doneStep()} />
+              {selectedStep && !!threads?.selectedTurns.length && <GuidanceThread key={selectedStep.id} stepNumber={selectedStep.number} defaultOpen>
+                {threads.selectedTurns.map(turn => threadTurn(turn.prompt, turn.index, true))}
+              </GuidanceThread>}
+            </>}
           </section>;
         })}</div>}
         {pending?.status === "failed" && <div className="response-failed pending-error"><small>Response did not complete</small>{pending.error && !dismissedErrors.has(`${pending.id}:${pending.prompt.submittedAt}`) && <DismissibleError message={pending.error} onDismiss={() => dismissError(`${pending.id}:${pending.prompt.submittedAt}`)} />}</div>}

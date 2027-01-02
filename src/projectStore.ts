@@ -24,6 +24,8 @@ export interface ProjectPrompt {
   text: string;
   submittedAt: string;
   attachments?: CaptureAttachment[];
+  /** Guidance viewed when this follow-up was submitted; project-scoped stable identity. */
+  stepId?: string;
   /** Synthetic screen-check turns must not replace an unrelated draft on recovery. */
   screenCheck?: boolean;
   /** Automatic/user-authorized capture belonging to this turn, including first-turn promotion. */
@@ -38,6 +40,8 @@ export interface Project {
   name: string;
   prompts: ProjectPrompt[];
   draft: string;
+  /** Association restored with an interrupted follow-up draft. */
+  draftStepId?: string;
   tutoring?: TutoringState;
   draftAttachments?: CaptureAttachment[];
   context?: AiContext;
@@ -82,6 +86,7 @@ function validAttachments(attachments: CaptureAttachment[] | undefined): boolean
 
 function validPrompt(prompt: ProjectPrompt): boolean {
   if (!prompt || typeof prompt.text !== "string" || !validAttachments(prompt.attachments) ||
+      (prompt.stepId !== undefined && (typeof prompt.stepId !== "string" || !prompt.stepId)) ||
       (prompt.screenCheck !== undefined && typeof prompt.screenCheck !== "boolean") ||
       (prompt.redirectedToFreshProject !== undefined && typeof prompt.redirectedToFreshProject !== "boolean") ||
       (prompt.screenCheckCaptureId !== undefined && !prompt.attachments?.some(item => item.id === prompt.screenCheckCaptureId)) ||
@@ -129,7 +134,7 @@ export function recoverInterrupted(state: ProjectState): ProjectState {
     const response = prompt?.response;
     if (!prompt || response?.status !== "streaming") return recovered;
     changed = true;
-    return { ...recovered, ...(prompt.screenCheck ? {} : { draft: prompt.text, draftAttachments: prompt.attachments ?? [] }), prompts: [
+    return { ...recovered, ...(prompt.screenCheck ? {} : { draft: prompt.text, draftAttachments: prompt.attachments ?? [], draftStepId: prompt.stepId }), prompts: [
       ...project.prompts.slice(0, -1), { ...prompt, response: { ...response, status: "interrupted" as const, error } },
     ] };
   });
@@ -153,6 +158,7 @@ function parseState(raw: string): ProjectState {
   for (const project of state.projects) {
     if (!project || typeof project.id !== "string" || !project.id || ids.has(project.id) ||
         typeof project.name !== "string" || typeof project.draft !== "string" ||
+        (project.draftStepId !== undefined && (typeof project.draftStepId !== "string" || !project.draftStepId)) ||
         !validAttachments(project.draftAttachments) || !validAttachments(project.screenChecks) ||
         (project.declinedProjectShifts !== undefined && (!Array.isArray(project.declinedProjectShifts) || project.declinedProjectShifts.length > 12 || !project.declinedProjectShifts.every(value => typeof value === "string" && value.length <= 1000))) ||
         !Array.isArray(project.prompts) || project.prompts.length === 0 || !project.prompts.every(validPrompt) ||

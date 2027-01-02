@@ -2,12 +2,52 @@ export type TutoringDirective =
   | { kind: "plan"; mode: "new" | "append"; overview: string; steps: string[] }
   | { kind: "correct"; mode: "new" | "append" };
 
-export interface TutoringGroup { promptIndex: number; overview: string; steps: string[] }
+export interface TutoringGroup { promptIndex: number; overview: string; steps: string[]; stepIds?: string[] }
 export interface TutoringPlan { overview: string; groups: TutoringGroup[]; completed: number; viewed: number; revisions?: TutoringGroup[] }
 export interface TutoringState { plans: TutoringPlan[]; activePlan: number | null }
 
 export const emptyTutoring = (): TutoringState => ({ plans: [], activePlan: null });
 export const tutoringSteps = (plan: TutoringPlan): string[] => plan.groups.flatMap(group => group.steps);
+
+/** Legacy groups derive IDs from their immutable originating prompt and original position.
+ * Sliced groups persist explicit IDs; legacy archives use a separate deterministic namespace
+ * because their original position was not stored. IDs are scoped to a project. */
+export const tutoringStepId = (group: TutoringGroup, index: number): string => group.stepIds?.[index] ?? `step:${group.promptIndex}:${index}`;
+export const archivedTutoringStepId = (group: TutoringGroup, revisionIndex: number, index: number): string => group.stepIds?.[index] ?? `archive:${group.promptIndex}:${revisionIndex}:${index}`;
+export interface ResolvedTutoringStep { id: string; planIndex: number; stepIndex: number; number: number; instruction: string; superseded: boolean; group: TutoringGroup }
+export function resolveTutoringStep(state: TutoringState, id: string): ResolvedTutoringStep | undefined {
+  for (const [planIndex, plan] of state.plans.entries()) {
+    let offset = 0;
+    for (const group of plan.groups) {
+      for (let index = 0; index < group.steps.length; index++) {
+        if (tutoringStepId(group, index) === id) return { id, planIndex, stepIndex: offset + index, number: offset + index + 1, instruction: group.steps[index], superseded: false, group };
+      }
+      offset += group.steps.length;
+    }
+    for (const [revisionIndex, group] of (plan.revisions ?? []).entries()) {
+      for (let index = 0; index < group.steps.length; index++) {
+        const archivedId = archivedTutoringStepId(group, revisionIndex, index);
+        if (archivedId === id) {
+          const preceding = plan.groups.filter(item => item.promptIndex <= group.promptIndex).reduce((sum, item) => sum + item.steps.length, 0);
+          return { id, planIndex, stepIndex: preceding, number: preceding + 1, instruction: group.steps[index], superseded: true, group };
+        }
+      }
+    }
+  }
+}
+export function viewedTutoringStep(state: TutoringState): ResolvedTutoringStep | undefined {
+  const plan = state.activePlan === null ? undefined : state.plans[state.activePlan];
+  if (!plan) return undefined;
+  let index = plan.viewed;
+  for (const group of plan.groups) {
+    if (index < group.steps.length) return resolveTutoringStep(state, tutoringStepId(group, index));
+    index -= group.steps.length;
+  }
+}
+
+function validStepIds(group: TutoringGroup): boolean {
+  return group.stepIds === undefined || (Array.isArray(group.stepIds) && group.stepIds.length === group.steps.length && group.stepIds.every(id => typeof id === "string" && !!id));
+}
 
 /** Validate untrusted persisted state, including its links to conversation prompts. */
 export function validTutoring(value: unknown, promptCount = Number.MAX_SAFE_INTEGER): value is TutoringState {
@@ -15,6 +55,7 @@ export function validTutoring(value: unknown, promptCount = Number.MAX_SAFE_INTE
   const state = value as TutoringState;
   if (!Array.isArray(state.plans) || (state.plans.length === 0 ? state.activePlan !== null : state.activePlan !== state.plans.length - 1)) return false;
   const indices = new Set<number>();
+  const stepIds = new Set<string>();
   let previousPlanStart = -1;
   for (const [index, plan] of state.plans.entries()) {
     if (!plan || typeof plan.overview !== "string" || !plan.overview.trim() || !Array.isArray(plan.groups) || !plan.groups.length) return false;
@@ -23,7 +64,12 @@ export function validTutoring(value: unknown, promptCount = Number.MAX_SAFE_INTE
     for (const group of plan.groups) {
       if (!group || !Number.isSafeInteger(group.promptIndex) || group.promptIndex < 0 || group.promptIndex >= promptCount || group.promptIndex <= last || indices.has(group.promptIndex) ||
           typeof group.overview !== "string" || !group.overview.trim() || !Array.isArray(group.steps) || !group.steps.length ||
-          !group.steps.every(step => typeof step === "string" && !!step.trim())) return false;
+          !group.steps.every(step => typeof step === "string" && !!step.trim()) || !validStepIds(group)) return false;
+      for (let i = 0; i < group.steps.length; i++) {
+        const id = tutoringStepId(group, i);
+        if (stepIds.has(id)) return false;
+        stepIds.add(id);
+      }
       last = group.promptIndex;
       indices.add(last);
       count += group.steps.length;
@@ -31,8 +77,15 @@ export function validTutoring(value: unknown, promptCount = Number.MAX_SAFE_INTE
     if (plan.revisions !== undefined && (!Array.isArray(plan.revisions) || !plan.revisions.every(group =>
       group && Number.isSafeInteger(group.promptIndex) && group.promptIndex >= 0 && group.promptIndex < promptCount &&
       group.promptIndex < last && typeof group.overview === "string" && !!group.overview.trim() &&
-      Array.isArray(group.steps) && group.steps.length > 0 && group.steps.every(step => typeof step === "string" && !!step.trim())
+      Array.isArray(group.steps) && group.steps.length > 0 && group.steps.every(step => typeof step === "string" && !!step.trim()) && validStepIds(group)
     ))) return false;
+    for (const [revisionIndex, group] of (plan.revisions ?? []).entries()) {
+      for (let i = 0; i < group.steps.length; i++) {
+        const id = archivedTutoringStepId(group, revisionIndex, i);
+        if (stepIds.has(id)) return false;
+        stepIds.add(id);
+      }
+    }
     if (plan.overview !== plan.groups[0].overview || plan.groups[0].promptIndex <= previousPlanStart ||
         !Number.isSafeInteger(plan.completed) || plan.completed < 0 || plan.completed > count ||
         !Number.isSafeInteger(plan.viewed) || plan.viewed < 0 || plan.viewed > plan.completed ||
@@ -110,8 +163,8 @@ export function reviseTutoring(state: TutoringState, revision: { overview: strin
   let current: TutoringGroup | undefined;
   for (const group of plan.groups) {
     const count = Math.min(remaining, group.steps.length);
-    if (count) completedGroups.push({ ...group, steps: group.steps.slice(0, count) });
-    if (!current && count < group.steps.length) current = { ...group, steps: [group.steps[count]] };
+    if (count) completedGroups.push({ ...group, steps: group.steps.slice(0, count), stepIds: group.steps.slice(0, count).map((_, index) => tutoringStepId(group, index)) });
+    if (!current && count < group.steps.length) current = { ...group, steps: [group.steps[count]], stepIds: [tutoringStepId(group, count)] };
     remaining -= count;
   }
   plan.revisions ??= [];

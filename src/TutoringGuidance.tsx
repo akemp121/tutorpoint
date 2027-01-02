@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import "./TutoringGuidance.css";
 
@@ -9,18 +10,19 @@ type TutoringGuidanceProps = {
   presentedCount: number;
   completed: boolean;
   doneDisabled?: boolean;
+  headingRef?: Ref<HTMLDivElement>;
   onViewStep: (index: number) => void;
   onDone: () => void;
 };
 
-export function TutoringGuidance({ steps, viewedIndex, presentedCount, completed, doneDisabled = false, onViewStep, onDone }: TutoringGuidanceProps) {
+export function TutoringGuidance({ steps, viewedIndex, presentedCount, completed, doneDisabled = false, headingRef, onViewStep, onDone }: TutoringGuidanceProps) {
   const visibleCount = Math.max(0, Math.min(steps.length, presentedCount));
   const atCompletion = completed && visibleCount > 0 && viewedIndex === steps.length;
   if (!atCompletion && (viewedIndex < 0 || viewedIndex >= visibleCount || !steps[viewedIndex])) return null;
 
   return <section className="tutoring-guidance" aria-label="Current guidance">
     <div className="tutoring-step-heading">
-      <div aria-live="polite">{completed && <p className="tutoring-completed"><span aria-hidden="true">✓</span> Task completed</p>}
+      <div aria-live="polite" ref={headingRef} tabIndex={-1}>{completed && <p className="tutoring-completed"><span aria-hidden="true">✓</span> Task completed</p>}
       {!atCompletion && <strong>Step {viewedIndex + 1} of {steps.length}</strong>}</div>
       <div className="tutoring-navigation" role="group" aria-label="Step navigation">
         <button type="button" aria-label="Previous step" disabled={viewedIndex === 0} onClick={() => onViewStep(viewedIndex - 1)}>←</button>
@@ -35,13 +37,14 @@ export function TutoringGuidance({ steps, viewedIndex, presentedCount, completed
 type SupersededTutoringGuidanceProps = {
   overview: string;
   steps: TutoringStep[];
+  stepIds?: readonly string[];
 };
 
-export function SupersededTutoringGuidance({ overview, steps }: SupersededTutoringGuidanceProps) {
+export function SupersededTutoringGuidance({ overview, steps, stepIds }: SupersededTutoringGuidanceProps) {
   return <details className="tutoring-history">
     <summary>Superseded guidance</summary>
     <AssistantMarkdown text={overview} />
-    {steps.map((step, index) => <section key={index} aria-label={`Superseded step ${index + 1}`}>
+    {steps.map((step, index) => <section key={index} aria-label={`Superseded step ${index + 1}`} data-archived-step={stepIds?.[index]}>
       <strong>Previous step {index + 1}</strong>
       <AssistantMarkdown text={step.text} />
     </section>)}
