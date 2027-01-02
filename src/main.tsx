@@ -748,7 +748,7 @@ export function ProjectApp({ persistence }: { persistence: ProjectPersistence })
               if (captured) {
                 const saved = origin ? await persistScreenCheck(id, captured, control.signal) : await withTurnStorage(control.signal, async previous => {
                   if (source && !previous.pendingFirst?.some(item => item.id === source)) return false;
-                  const next = source ? { ...previous, pendingFirst: previous.pendingFirst?.map(item => item.id === source ? { ...item, prompt: { ...item.prompt, attachments: [...(item.prompt.attachments ?? []), captured], screenCheckCaptureId: captured.id, screenCheckPhase } } : item) } :
+                  const next: ProjectState = source ? { ...previous, pendingFirst: previous.pendingFirst?.map(item => item.id === source ? { ...item, prompt: { ...item.prompt, attachments: [...(item.prompt.attachments ?? []), captured], screenCheckCaptureId: captured.id, screenCheckPhase } } : item) } :
                     { ...previous, blankDraftAttachments: [...(previous.blankDraftAttachments ?? []), captured] };
                   if (!await flush.commit(next, true)) return false;
                   publish(next);
